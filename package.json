@@ -1,0 +1,31 @@
+{
+  "name": "pi-codex",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "keywords": ["pi-package"],
+  "files": ["src"],
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  },
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --import ./test/register-hooks.ts --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@narumitw/pi-tui-kit": "^0.79.0",
+    "proper-lockfile": "^4.1.2"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/proper-lockfile": "^4.1.4",
+    "typescript": "~5.9.3"
+  }
+}
