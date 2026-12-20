@@ -96,6 +96,42 @@ it("previews accounts offline in a width-safe list and switches with one Enter",
   assert.deepEqual(panel.requests, []);
 });
 
+it("keeps K in the selected details and E in the table, compact layouts and RPC without HTTP", async (t) => {
+  const cache = new UsageCacheStore(new InMemoryAccountStorageBackend());
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const report = normalizeCodexBackendPayload(makeCodexUsagePayload({ rate_limit: {
+    primary_window: { used_percent: 0, limit_window_seconds: 18000, reset_at: now / 1000 + 18000 },
+    secondary_window: { used_percent: 95, limit_window_seconds: 604800, reset_at: now / 1000 + 86400 },
+  } }), now);
+  await cache.updateAsync((data) => {
+    data.accounts[quotaKey(makeOAuthCredential("work"))] = { ...report, capacity: {
+      updatedAt: now,
+      samples: [3, 2, 1].map((i) => ({ primary: 60, weekly: 10, at: now - i * 18_000_000, reset: now - (i - 1) * 18_000_000 })),
+    } };
+    return data;
+  });
+  const panel = await open(t, ["work", "other"], { cache });
+  assert.match(panel.text(), /5h +7d +E +Sessions/);
+  assert.match(panel.text(), /work +100% +5% \(1d\) +≈30% +1/);
+  assert.match(panel.text(), /Plan: plus · K≈6\.0× · Resets: 1/);
+  assert.match(panel.text(53), /5h +7d +E[\s\S]*Sessions: 1/);
+  assert.match(panel.text(48), /E≈30%/);
+  assert.match(panel.text(24), /7d 5% \(1d\)\n +E +≈30%[\s\S]*K≈6\.0×/);
+  for (const width of [24, 42, 43, 50, 51, 60, 61, 80]) {
+    assert.ok(panel.lines(width).every((line) => visibleWidth(line) <= width));
+  }
+  panel.key(up);
+  assert.doesNotMatch(panel.text(), /K≈/);
+  panel.key(esc);
+  await panel.closed;
+  panel.harness.ctx.mode = "rpc";
+  let labels: string[] = [];
+  panel.harness.ctx.ui.select = async (_, options) => { labels = options; return undefined; };
+  await panel.harness.commands.get("codex")!.handler("", panel.harness.ctx);
+  assert.match(labels[1], /work · 5h 100% · 7d 5% \(1d\) · E≈30% · Sessions: 1/);
+  assert.deepEqual(panel.requests, []);
+});
+
 it("shows both reset times per account and repaints an unfocused weekly countdown offline", async (t) => {
   const cache = new UsageCacheStore(new InMemoryAccountStorageBackend());
   const now = Math.floor(Date.now() / 1000) * 1000;
@@ -128,6 +164,27 @@ it("shows both reset times per account and repaints an unfocused weekly countdow
   panel.harness.ctx.ui.select = async (_, options) => { labels = options; return undefined; };
   await panel.harness.commands.get("codex")!.handler("", panel.harness.ctx);
   assert.match(labels[0], /other · 5h 0% \(10m\) · 7d 64% \(2d59m\)/);
+  assert.deepEqual(panel.requests, []);
+});
+
+it("does not repaint unused base or model windows at their reported reset times", async (t) => {
+  const cache = new UsageCacheStore(new InMemoryAccountStorageBackend());
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const unused = { used_percent: 0, reset_at: now / 1000 + 5 };
+  const report = normalizeCodexBackendPayload({
+    rate_limit: { primary_window: unused, secondary_window: unused },
+    additional_rate_limits: [{ limit_name: "Spark", rate_limit: { primary_window: unused } }],
+  }, now);
+  await cache.recordSuccess({ accountKey: quotaKey(makeOAuthCredential("work")), fetchedAt: now, report });
+  const panel = await open(t, ["work"], { cache });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
+  const text = panel.text();
+  assert.match(text, /work +100% +100%[\s\S]*Spark 5h 100%/);
+  assert.doesNotMatch(text, /100% \(/);
+  const before = panel.repaints;
+  t.mock.timers.tick(5_000);
+  assert.equal(panel.repaints, before);
+  assert.equal(panel.text(), text);
   assert.deepEqual(panel.requests, []);
 });
 

@@ -630,14 +630,15 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     const owner = sessionOwners.get(ctx.sessionManager);
     const run = owner?.usageRun;
     if (!owner || !run || !isOwnerCurrent(owner)) return;
-    const quota = run.quota;
+    const { quota, pairedQuota } = run;
+    run.pairedQuota = undefined;
     run.quota = undefined; // A later tool turn must not inherit this response, even on error or zero usage.
     if (!hasCodexConsumption(event.message)) return;
     if (ctx.model?.provider !== CODEX_PROVIDER_ID || ctx.model.id !== run.modelId ||
         !hasOfficialCodexOrigin(ctx.model.baseUrl) || owner.result?.status === "error" ||
         owner.usageKey !== run.accountKey) return;
     // Store operations are serialized: the next eligibility read follows this write without blocking Pi.
-    run.lastConsumption = cacheStore.recordConsumption(run.accountKey, quota, now()).catch(() => undefined);
+    run.lastConsumption = cacheStore.recordConsumption(run.accountKey, quota, now(), pairedQuota, owner.signal).catch(() => undefined);
   });
 
   function startPassiveRefresh(ctx: ExtensionContext, owner: SessionSelectionOwner, longRun = false): void {
@@ -696,6 +697,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     const capturedAt = now();
     const windows = quotaFromCodexResponse(source, capturedAt);
     if (!windows) return;
+    if (windows.length === 2) run.pairedQuota = windows;
     run.quota = mergeWindows(run.quota, windows);
     run.nextCheckAt = Math.max(run.nextCheckAt, capturedAt + LONG_RUN_REFRESH_MS);
     void renderStatusFromCache(ctx, owner);
@@ -734,7 +736,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     // Fallback for runs without a turn boundary. Never replay usage already covered by a mid-run GET.
     if (run?.lastConsumption) await run.lastConsumption;
     else if (event.messages?.some(hasCodexConsumption)) {
-      await cacheStore.recordConsumption(accountKey, run?.quota, now()).catch(() => undefined);
+      await cacheStore.recordConsumption(accountKey, run?.quota, now(), run?.pairedQuota, owner.signal).catch(() => undefined);
     }
     if (isOwnerCurrent(owner) && owner.usageKey === accountKey) {
       await renderStatusFromCache(ctx, owner);

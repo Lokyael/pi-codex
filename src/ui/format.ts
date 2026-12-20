@@ -1,4 +1,5 @@
 import { terminalText } from "../shared/values.ts";
+import { capacityView } from "../quota/capacity.ts";
 import { projectQuota, type AccountQuota, type ProjectedWindow } from "../quota/windows.ts";
 
 // Countdown text rounds up, hiding minutes when both days and hours are present.
@@ -26,11 +27,24 @@ export function windowLabel(w: ProjectedWindow): string {
   return `${minutes}m`;
 }
 
+function percent(value: number, estimated: boolean): string {
+  const text = value > 0 && value < 1 ? "<1" : value > 99 && value < 100 ? ">99" : value.toFixed(0);
+  return `${estimated ? "≈" : ""}${text}%`;
+}
+
+export function formatCapacity(entry: AccountQuota | undefined, windows: ProjectedWindow[], now: number) {
+  const { ratio, effective } = capacityView(entry, windows, now);
+  return {
+    ratio: ratio === undefined ? undefined : `≈${ratio.toFixed(1)}×`,
+    effective: effective && { ...effective, percent: percent(effective.remaining, effective.estimated) },
+  };
+}
+
 export function formatQuotaWindow(w: ProjectedWindow | undefined, now: number) {
   if (!w || w.remaining === null) return;
   return {
     remaining: w.remaining,
-    percent: w.estimated ? "≈100%" : `${w.remaining.toFixed(0)}%`,
+    percent: percent(w.remaining, w.estimated),
     countdown: w.resetsAt && w.resetsAt > now ? countdown(w.resetsAt - now) : undefined,
   };
 }
@@ -53,11 +67,15 @@ export function quotaLabel(w: ProjectedWindow): string {
 
 export function formatCodexUsageDetail(name: string, entry: AccountQuota | undefined, now: number): string[] {
   const lines = [`Account: ${terminalText(name)}`, ""];
-  for (const w of projectQuota(entry, now)) {
+  const windows = projectQuota(entry, now);
+  for (const w of windows) {
     const value = formatQuotaWindow(w, now);
     const label = `${quotaLabel(w)} limit:`;
     const reset = value?.countdown ? `   resets in ${value.countdown}` : "";
     lines.push(`${label.padEnd(16)}${value ? `${value.percent} left${reset}` : "—"}`);
   }
+  const { ratio, effective } = formatCapacity(entry, windows, now);
+  if (windows.some((w) => w.groupId === "codex")) lines.push(`E:              ${effective?.percent ?? "—"}`);
+  if (ratio) lines.push(`K:              ${ratio}`);
   return [...lines, ...usageFacts(entry, "full")];
 }

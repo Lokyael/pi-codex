@@ -130,10 +130,12 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     }
   });
 
-  it("only an actual reset may issue an immediate second quota GET", async () => {
+  it("only an actual reset may issue an immediate second quota GET", async (t) => {
     for (const outcome of ["nothing_to_reset", "no_credit", "already_redeemed", "reset"]) {
-      const { harness, requests } = await accountFixture({ outcome });
+      const { harness, requests, cache } = await accountFixture({ outcome });
+      const interrupt = t.mock.method(cache, "interruptCapacity");
       await rpc(harness, "work", "Refresh usage", "work", "Redeem reset credit");
+      assert.equal(interrupt.mock.callCount(), outcome === "reset" || outcome === "already_redeemed" ? 1 : 0);
       assert.equal(requests.filter((path) => path === "usage:old").length, outcome === "reset" ? 2 : 1);
       await harness.emit("session_shutdown");
     }

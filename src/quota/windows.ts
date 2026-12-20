@@ -1,3 +1,5 @@
+import type { Capacity } from "./capacity.ts";
+
 /** All times are milliseconds. Only observations, never projections, are saved. */
 export type QuotaWindow = {
   id: string;
@@ -18,6 +20,7 @@ type QuotaSnapshot = {
 export type UsageReport = QuotaSnapshot & { capturedAt: number };
 
 export type AccountQuota = QuotaSnapshot & {
+  capacity?: Capacity;
   fetchedAt?: number; // Last successful GET, not a model response or a window reset.
   unmeasuredAt?: number; // Last consumed turn without a usable response snapshot.
 };
@@ -51,14 +54,19 @@ export function projectQuota(entry: AccountQuota | undefined, now: number): Proj
       resetsAt !== undefined && Number.isSafeInteger(resetsAt) && resetsAt > measuredAt &&
       (entry.fetchedAt === undefined || entry.fetchedAt <= now) &&
       (w.windowMinutes === undefined || w.windowMinutes > 0);
-    const reset = valid && resetsAt <= now;
+    // Before first use, the reported reset time is a placeholder, not a running cycle.
+    const idle = w.remaining === 100;
+    const reset = valid && !idle && resetsAt <= now;
     // A reset can cover an unobserved turn only if it happened after that turn.
     const known = valid && (entry.unmeasuredAt === undefined || entry.unmeasuredAt < (reset ? resetsAt : measuredAt));
-    return { ...w, estimated: known && reset, remaining: !known ? null : reset ? 100 : w.remaining };
+    return {
+      ...w, resetsAt: idle ? undefined : resetsAt,
+      estimated: known && reset, remaining: !known ? null : reset ? 100 : w.remaining,
+    };
   });
 }
 
-export function baseWindows(windows: ProjectedWindow[]) {
+export function baseWindows<T extends QuotaWindow>(windows: T[]) {
   const find = (minutes: number, fallback: string) => windows.find((w) => w.groupId === "codex" &&
     (w.windowMinutes === minutes || (w.windowMinutes === undefined && w.id === fallback)));
   return [find(300, "codex:primary"), find(10080, "codex:secondary")] as const;

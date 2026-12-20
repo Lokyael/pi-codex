@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { observeCapacity, validCapacity } from "./capacity.ts";
 import { CodexHttpError } from "./client.ts";
 import { type AccountQuota, lastObservation, mergeQuota, type QuotaWindow, type UsageReport } from "./windows.ts";
 import { isRecord } from "../shared/values.ts";
@@ -102,14 +103,37 @@ export class UsageCacheStore {
   }
 
   /** Only confirmed consumption publishes a model observation to other sessions. */
-  recordConsumption(accountKey: string, quota?: QuotaWindow[], at = Date.now()): Promise<CodexUsageCacheData> {
+  recordConsumption(
+    accountKey: string, quota?: QuotaWindow[], at = Date.now(), observation = quota, signal?: AbortSignal,
+  ): Promise<CodexUsageCacheData> {
     return this.updateAsync((cache) => {
       const previous = cache.accounts[accountKey];
-      if (quota?.length) cache.accounts[accountKey] = mergeQuota(previous, quota);
-      else cache.accounts[accountKey] = {
+      if (quota?.length) {
+        const next = mergeQuota(previous, quota);
+        next.capacity = observeCapacity(previous, observation ?? [], at);
+        // A later single-window update can invalidate the pair, but cannot supply a new sample.
+        if (observation?.length === 2 && observation !== quota) {
+          const later = quota.filter((w) => w.measuredAt > observation[0].measuredAt);
+          if (later.length === 1) {
+            const paired = { ...mergeQuota(previous, observation), capacity: next.capacity };
+            next.capacity = observeCapacity(paired, later, at);
+          }
+        }
+        cache.accounts[accountKey] = next;
+      } else cache.accounts[accountKey] = {
         ...(previous ?? { windows: [], metrics: [] }), unmeasuredAt: Math.max(previous?.unmeasuredAt ?? 0, at),
       };
       cache.activity = { ...cache.activity, [accountKey]: { duringRequest: cache.request?.id } };
+      return cache;
+    }, signal);
+  }
+
+  interruptCapacity(accountKey: string, at: number): Promise<CodexUsageCacheData> {
+    return this.updateAsync((cache) => {
+      const history = cache.accounts[accountKey]?.capacity;
+      if (!history || history.updatedAt > at) return;
+      delete history.anchor;
+      history.updatedAt = at;
       return cache;
     });
   }
@@ -165,6 +189,7 @@ export class UsageCacheStore {
       const { capturedAt, windows } = params.report;
       const next = mergeQuota(existing, capturedAt <= params.fetchedAt ? windows : windows.map((w) => ({ ...w, remaining: null })));
       if (params.fetchedAt >= (existing?.fetchedAt ?? -Infinity)) {
+        next.capacity = observeCapacity(existing, params.report, params.fetchedAt);
         next.fetchedAt = params.fetchedAt;
         next.metrics = params.report.metrics;
         if (params.report.notes) next.notes = params.report.notes;
@@ -314,6 +339,7 @@ function normalizeCacheData(value: unknown): CodexUsageCacheData {
   cache.passiveTimestamps = value.passiveTimestamps;
   for (const [key, entry] of Object.entries(value.accounts)) {
     if (!validQuota(entry)) throw invalid();
+    if (!validCapacity(entry.capacity)) delete entry.capacity;
     cache.accounts[key] = entry;
   }
   const { backoff, request, nextPassiveNotBefore, attempts, activity } = value;

@@ -6,7 +6,7 @@ import { errorMessage } from "../quota/client.ts";
 import { baseWindows, projectQuota, type ProjectedWindow } from "../quota/windows.ts";
 import { type CodexUsageCacheData, emptyCacheData, type UsageCacheStore } from "../quota/store.ts";
 import { terminalText } from "../shared/values.ts";
-import { formatCodexUsageDetail, formatQuotaWindow, nextWindowPaint, quotaLabel, usageFacts } from "./format.ts";
+import { formatCapacity, formatCodexUsageDetail, formatQuotaWindow, nextWindowPaint, quotaLabel, usageFacts } from "./format.ts";
 
 // No credentials or scheduling decisions enter the view.
 export type PanelAccount = { name: string; key: string; active: boolean; sessions?: number; expired: boolean; issue?: string };
@@ -59,15 +59,22 @@ function actions(row: PanelAccount, opts: PanelOptions, cache: CodexUsageCacheDa
   return items;
 }
 
+function percentCell(value: { remaining: number; percent: string } | undefined, theme?: Theme) {
+  if (!value) return theme ? theme.fg("dim", "—") : "—";
+  return value.remaining > 20 || !theme ? value.percent : theme.fg(value.remaining ? "warning" : "error", value.percent);
+}
+
 function quotaCell(w: ProjectedWindow | undefined, now: number, theme?: Theme) {
   const value = formatQuotaWindow(w, now);
-  if (!value) return "—";
-  const text = value.remaining > 20 || !theme ? value.percent : theme.fg(value.remaining ? "warning" : "error", value.percent);
-  return value.countdown ? `${text} (${value.countdown})` : text;
+  const text = percentCell(value, theme);
+  return value?.countdown ? `${text} (${value.countdown})` : text;
 }
 
 function summary(row: PanelAccount, cache: CodexUsageCacheData, now: number, theme?: Theme) {
-  return baseWindows(projectQuota(cache.accounts[row.key], now)).map((w) => quotaCell(w, now, theme));
+  const entry = cache.accounts[row.key];
+  const windows = projectQuota(entry, now);
+  const { effective } = formatCapacity(entry, windows, now);
+  return [...baseWindows(windows).map((w) => quotaCell(w, now, theme)), percentCell(effective, theme)];
 }
 
 // Keep each shortcut or value next to its label.
@@ -89,8 +96,8 @@ async function pickRpc(ctx: ExtensionCommandContext, opts: PanelOptions, cache: 
   while (!signal.aborted) {
     const now = opts.now();
     const labels = accounts.map((row) => {
-      const [primary, weekly] = summary(row, cache, now);
-      return `${row.active ? "● " : ""}${row.name} · 5h ${primary} · 7d ${weekly} · Sessions: ${row.sessions ?? "?"}`;
+      const [primary, weekly, effective] = summary(row, cache, now);
+      return `${row.active ? "● " : ""}${row.name} · 5h ${primary} · 7d ${weekly} · E${effective} · Sessions: ${row.sessions ?? "?"}`;
     });
     const picked = await ctx.ui.select(title, [...labels, ...extra.map(([, label]) => label)], { signal });
     if (!picked || signal.aborted) return;
@@ -182,11 +189,14 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
     const accent = (s: string) => theme.fg("accent", s);
     const dim = (s: string) => theme.fg("dim", s);
     const option = (s: string, selected: boolean) => selected ? accent(`❯ ${s}`) : `  ${s}`;
-    const preview = (row: PanelAccount, width: number, nameWidth: number, showSessions: boolean, now: number) => {
+    const preview = (row: PanelAccount, width: number, nameWidth: number, showSessions: boolean, showEffective: boolean, now: number) => {
       const entry = cache.accounts[row.key];
-      const fields = opts.cacheUnavailable ? [] : usageFacts(entry, "inline");
-      if (!showSessions) fields.unshift(dim(`Sessions: ${row.sessions ?? "?"}`));
       const windows = projectQuota(entry, now);
+      const { ratio, effective } = formatCapacity(entry, windows, now);
+      const fields = opts.cacheUnavailable ? [] : usageFacts(entry, "inline");
+      if (ratio) fields.splice(entry?.notes?.length ?? 0, 0, `K${ratio}`);
+      if (!showEffective) fields.unshift(`E${percentCell(effective, theme)}`);
+      if (!showSessions) fields.unshift(dim(`Sessions: ${row.sessions ?? "?"}`));
       const displayed = baseWindows(windows);
       const other = windows.filter((w) => !displayed.includes(w));
       if (fields.length || other.length || visibleWidth(row.name) > nameWidth) fields.unshift(accent(row.name));
@@ -238,8 +248,9 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
         const now = opts.now();
         const row = accounts[index];
         const stacked = width < 43;
-        const showSessions = width >= 53;
-        const nameWidth = stacked ? Math.max(1, width - 4) : Math.min(26, width - 35 - (showSessions ? 10 : 0));
+        const showEffective = stacked || width >= 51;
+        const showSessions = width >= 61;
+        const nameWidth = stacked ? Math.max(1, width - 4) : Math.min(26, width - 35 - (showEffective ? 8 : 0) - (showSessions ? 10 : 0));
         const extra = commands(opts);
         const hints = row ? actions(row, opts, cache).map((item) => item.hint) : ["Enter Select"];
         const footer = pack(task ? [`Syncing ${syncing ?? "accounts"}`, "Esc Cancel"] : [...hints, "Esc Close"], "   ", width).map(dim);
@@ -247,8 +258,8 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
           row?.issue, row?.expired && !row.active && (opts.pinned ? "Token expired" : "Token expired · switch to renew"),
           opts.cacheUnavailable && "Quota cache unavailable", notice,
         ].flatMap((s) => s ? [theme.fg("warning", terminalText(s))] : []);
-        let details = row ? preview(row, width, nameWidth, showSessions, now) : [];
-        const rowHeight = stacked ? 3 : 1;
+        let details = row ? preview(row, width, nameWidth, showSessions, showEffective, now) : [];
+        const rowHeight = stacked ? 4 : 1;
         const available = height - (stacked ? 1 : 2) - extra.length - warnings.length - footer.length;
         // Leave room for neighboring accounts even with many model-specific limits.
         const reserve = Math.min(3, accounts.length) * rowHeight;
@@ -265,17 +276,18 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
         scheduleClock(rows, now);
         const page = row && rows.length < accounts.length ? `  ${index + 1}/${accounts.length}` : "";
         const lines = [accent("Codex") + dim((opts.pinned ? " · PI_ACCOUNT" : "") + page)];
-        const columns = (name: string, primary: string, weekly: string, sessions: string) =>
+        const columns = (name: string, primary: string, weekly: string, effective: string, sessions: string) =>
           truncateToWidth(name, nameWidth + 6, "", true) + truncateToWidth(primary, 14, "", true) +
-          truncateToWidth(weekly, 15, "", true) + (showSessions ? sessions.padStart(10) : "");
+          truncateToWidth(weekly, 15, "", true) + (showEffective ? truncateToWidth(effective, 8, "", true) : "") +
+          (showSessions ? sessions.padStart(10) : "");
         if (!accounts.length) lines.push("No accounts configured.");
-        else if (!stacked) lines.push(dim(columns("    Account", "5h", "7d", "Sessions")));
+        else if (!stacked) lines.push(dim(columns("    Account", "5h", "7d", "E", "Sessions")));
         for (const item of rows) {
           const marker = item.active ? "●" : " ";
           const name = option(`${marker}${item.issue ? "!" : " "}${truncateToWidth(item.name, nameWidth)}`, item === row);
-          const [primary, weekly] = summary(item, cache, now, theme);
-          if (stacked) lines.push(name, `    5h ${primary}`, `    7d ${weekly}`);
-          else lines.push(columns(name, primary, weekly, String(item.sessions ?? "?")));
+          const [primary, weekly, effective] = summary(item, cache, now, theme);
+          if (stacked) lines.push(name, `    5h ${primary}`, `    7d ${weekly}`, `    E  ${effective}`);
+          else lines.push(columns(name, primary, weekly, effective, String(item.sessions ?? "?")));
         }
         extra.forEach(([, label], i) => lines.push(option(label, index === accounts.length + i)));
         if (details.length && rows.length * rowHeight + details.length < available) lines.push("");

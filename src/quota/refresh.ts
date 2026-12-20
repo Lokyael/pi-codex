@@ -267,7 +267,7 @@ export class CodexUsageController {
             ...policy,
           });
           const report = await fetchCodexUsage(auth, controller.signal, this.timeoutMs, this.fetchFn, this.now());
-          await this.cacheStore.recordSuccess({ accountKey, report, fetchedAt: this.now(), requestId });
+          await this.cacheStore.recordSuccess({ accountKey, report, fetchedAt: this.now(), requestId, signal: controller.signal });
           return report;
         } catch (error) {
           if (requestId) {

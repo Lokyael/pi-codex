@@ -39,6 +39,7 @@ export type SessionSelectionOwner = {
     nextCheckAt: number;
     lastConsumption?: Promise<CodexUsageCacheData | undefined>;
     quota?: QuotaWindow[];
+    pairedQuota?: QuotaWindow[];
   };
   statusSeq: number;
   lastStatus?: string;

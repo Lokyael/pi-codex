@@ -1,6 +1,6 @@
 import { projectQuota, selectCodexGroup, type AccountQuota, type UsageModelLike } from "../quota/windows.ts";
 import { terminalText } from "../shared/values.ts";
-import { formatQuotaWindow, nextWindowPaint, quotaLabel, windowLabel } from "./format.ts";
+import { formatCapacity, formatQuotaWindow, nextWindowPaint, quotaLabel, windowLabel } from "./format.ts";
 
 type StatusInput = {
   model?: UsageModelLike;
@@ -25,6 +25,10 @@ export function statusline(input: StatusInput, now: number): { text?: string; ne
     if (!value) continue;
     const label = parts.length ? windowLabel(w) : quotaLabel(w);
     parts.push(`${label} ${value.percent}${value.countdown ? ` (${value.countdown})` : ""}`);
+  }
+  if (group === "codex") {
+    const { effective } = formatCapacity(input.quota, windows, now);
+    if (effective?.weeklyLimited) parts.push(`E${effective.percent}`);
   }
   return { text: [name, ...parts].join(" · "), next: Number.isFinite(next) ? next : undefined };
 }

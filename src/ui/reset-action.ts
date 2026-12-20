@@ -105,6 +105,10 @@ export async function redeemReset(ctx: ExtensionCommandContext, usage: CodexUsag
       consuming = true;
       const outcome = await consumeCodexResetCredit(current, chosen, id, signal, timeoutMs, fetchFn);
       pending.delete(key);
+      if (outcome.code === "reset" || outcome.code === "already_redeemed") {
+        // A local statistics write failure must not report an acknowledged redemption as failed.
+        await usage.cacheStore.interruptCapacity(options.key, options.now()).catch(() => undefined);
+      }
       const refreshed = outcome.code === "reset" && options.isCurrent() ? await usage.manualRefresh({
         accountKey: options.key, signal, resolveAuth: options.usageAuth, bypassCooldown: true,
       }).catch(() => undefined) : undefined;

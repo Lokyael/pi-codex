@@ -386,14 +386,41 @@ it("merges partial observations in one turn but never replays a snapshot for an 
   await harness.emit("turn_end", { message: toolTurn });
   const entry = (await cache.readAsync()).accounts[nativeKey];
   assert.deepEqual(entry.windows.map((w) => [w.remaining, w.measuredAt]), [[83, now], [19, now - 1000]]);
+  assert.equal(entry.capacity?.anchor?.primary, 95, "learn only from the paired header, not the merged preview");
+  assert.equal(entry.capacity?.anchor?.weekly, 19);
   await harness.emit("turn_start");
   now += 1000;
   await harness.emit("turn_end", { message: toolTurn });
   await harness.emit("agent_end", { messages: [toolTurn, toolTurn] });
   const dirty = (await cache.readAsync()).accounts[nativeKey];
+  assert.deepEqual(dirty.capacity, entry.capacity);
   assert.deepEqual(projectQuota(dirty, now).map((w) => w.remaining), [null, null]);
   assert.deepEqual(projectQuota(dirty, reset * 1000).map((w) => w.remaining), [100, null]);
   assert.equal(harness.lastStatus(), "work");
+  assert.deepEqual(requests, []);
+  await harness.emit("session_shutdown");
+});
+
+it("interrupts learning when a later partial stream update restores quota within the same turn", async () => {
+  let now = Date.now();
+  const cache = new UsageCacheStore(new InMemoryAccountStorageBackend());
+  const { harness, requests } = setup(cache, () => now);
+  const reset = Math.floor(now / 1000) + 3600;
+  await harness.emit("session_start");
+  await harness.emit("before_agent_start");
+  await harness.emit("turn_start");
+  await harness.emit("after_provider_response", { status: 200, headers: {
+    "x-codex-primary-used-percent": "40", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(reset),
+    "x-codex-secondary-used-percent": "15", "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-at": String(reset + 86400),
+  } });
+  now += 1000;
+  await harness.emit("provider_stream_event", { provider: model.provider, model: model.id, data: {
+    type: "codex.rate_limits", rate_limits: { primary: { used_percent: 20, window_minutes: 300, reset_at: reset } },
+  } });
+  await harness.emit("turn_end", { message: toolTurn });
+  const entry = (await cache.readAsync()).accounts[nativeKey];
+  assert.deepEqual(entry.windows.map((w) => w.remaining), [80, 85]);
+  assert.equal(entry.capacity?.anchor, undefined);
   assert.deepEqual(requests, []);
   await harness.emit("session_shutdown");
 });

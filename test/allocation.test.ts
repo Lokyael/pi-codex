@@ -54,6 +54,24 @@ it("does not make a positive measurement eligible without a valid reset and both
   }
 });
 
+it("starts each countdown only after measured usage, even when the percentage rounds to 100%", () => {
+  const quota = measured(100, 100, 1);
+  const input = { model, accountLabel: "work", quota };
+  for (const at of [now, now + 86400_000]) {
+    assert.deepEqual(statusline(input, at), { text: "work · 5h 100% · 7d 100%", next: undefined });
+  }
+  const active = measured(99.9, 100, 0);
+  assert.deepEqual(statusline({ ...input, quota: active }, now), {
+    text: "work · 5h >99% (1h) · 7d 100%", next: now + 60_000,
+  });
+  assert.equal(statusline({ ...input, quota: active }, now + 3600_000).text, "work · 5h ≈100% · 7d 100%");
+});
+
+it("does not use an idle window's reset time to clear unmeasured consumption", () => {
+  const dirty = { ...measured(100, 70, 1), unmeasuredAt: now };
+  assert.deepEqual(projectQuota(dirty, now + 86400_000).map((w) => w.remaining), [null, 100]);
+});
+
 it("merges out-of-order GET and model snapshots per window, preserving exhausted weekly evidence", async () => {
   const store = new UsageCacheStore(new InMemoryAccountStorageBackend());
   const accounts = { work: makeOAuthCredential("work") };
@@ -69,7 +87,7 @@ it("merges out-of-order GET and model snapshots per window, preserving exhausted
   assert.deepEqual(projectQuota(cache.accounts[key], now).map((w) => w.remaining), [80, 0]);
   assert.deepEqual(rankAccounts(accounts, cache, model, now), []);
   const input = { model, accountLabel: "work", quota: cache.accounts[key] };
-  assert.equal(statusline(input, now).text, "work · 5h 80% (1h) · 7d 0% (1d)");
+  assert.equal(statusline(input, now).text, "work · 5h 80% (1h) · 7d 0% (1d) · E0%");
   const later = now + 86400_000;
   assert.equal(statusline(input, later).text, "work · 5h ≈100% · 7d ≈100%");
   assert.equal(rankAccounts(accounts, cache, model, later)[0]?.account, "work");
