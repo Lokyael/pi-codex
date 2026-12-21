@@ -42,7 +42,7 @@ function fixture(t: TestContext) {
   return { dir, store, open, state, cache, seed, now };
 }
 
-async function choose(h: ReturnType<typeof createMockPiHarness>, name: string, action = "Switch account") {
+async function choose(h: ReturnType<typeof createMockPiHarness>, name: string, action = "切换账户") {
   let label: string | undefined;
   const steps = [name, action];
   h.ctx.ui.select = async (_, options) => {
@@ -307,14 +307,14 @@ it("atomically avoids double automatic binding; manual sharing, moving and remov
   assert.equal(second.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
   assert.equal(state.counts()?.get(key), 1);
   await store.write({ version: 1, accounts: { work, alias: work, team: makeOAuthCredential("team-id") } });
-  assert.match(await choose(second, "alias"), /Sessions: 1/);
+  assert.match(await choose(second, "alias"), /会话：1/);
   assert.equal(state.counts()?.get(key), 2);
   assert.equal(second.runtimeApiKeys.get(model.provider), work.access);
-  assert.match(await choose(second, "team"), /Sessions: 0/);
+  assert.match(await choose(second, "team"), /会话：0/);
   assert.equal(state.counts()?.get(key), 1);
   assert.equal(state.counts()?.size, 2);
   assert.equal(second.setModelCalls.length, 0);
-  await choose(second, "team", "Remove account");
+  await choose(second, "team", "删除账户");
   assert.equal(second.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
   assert.equal(state.counts()?.size, 1);
   const path = join(dir, STATE_FILE);
@@ -462,7 +462,7 @@ it("binds the configured model after first login to PI_ACCOUNT without changing 
   const h = open({ initialModel: placeholder, settings });
   await h.emit("session_start");
   assert.equal(h.setModelCalls.length, 0);
-  const steps = ["Add account"];
+  const steps = ["添加账户"];
   h.ctx.ui.select = async () => steps.shift();
   h.ctx.ui.input = async () => "work";
   await h.commands.get("codex")!.handler("", h.ctx);
@@ -576,7 +576,7 @@ it("fails closed on corrupt occupancy without disabling explicit choices or over
   const h = open();
   await h.emit("session_start");
   assert.equal(h.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
-  assert.match(await choose(h, "work"), /Sessions: \?/);
+  assert.match(await choose(h, "work"), /会话：\?/);
   assert.equal(h.runtimeApiKeys.get(model.provider), work.access);
   await h.emit("session_shutdown");
   assert.equal(readFileSync(path, "utf8"), "broken");
@@ -712,7 +712,7 @@ it("keeps the latest session-scoped account across /tree and cancels unauthentic
     signal: new AbortController().signal,
   });
   assert.deepEqual(blocked, { cancel: true });
-  assert.equal(h.notifications.at(-1)!.message, "Cannot summarize branch: Select a Codex account with /codex.");
+  assert.equal(h.notifications.at(-1)!.message, "无法生成分支摘要：请通过 /codex 选择 Codex 账户。");
 
   // Non-Codex models are never intercepted.
   const savedModel = h.ctx.model;
@@ -749,7 +749,7 @@ it("keeps the latest session-scoped account across /tree and cancels unauthentic
     signal: new AbortController().signal,
   });
   assert.deepEqual(failBlocked, { cancel: true });
-  assert.match(failed.notifications.at(-1)!.message, /Cannot summarize branch:.*\/codex/);
+  assert.match(failed.notifications.at(-1)!.message, /无法生成分支摘要：.*\/codex/);
   await failed.emit("session_shutdown");
 
   const authFailed = open(
@@ -762,7 +762,7 @@ it("keeps the latest session-scoped account across /tree and cancels unauthentic
     signal: new AbortController().signal,
   });
   assert.deepEqual(authBlocked, { cancel: true });
-  assert.match(authFailed.notifications.at(-1)!.message, /Cannot summarize branch:.*failed closed.*\/codex/);
+  assert.match(authFailed.notifications.at(-1)!.message, /无法生成分支摘要：.*已阻止请求.*\/codex/);
   await authFailed.emit("session_shutdown");
 
   // PI_ACCOUNT runtime auth failure must not print the account name or secrets.
@@ -778,7 +778,7 @@ it("keeps the latest session-scoped account across /tree and cancels unauthentic
     signal: new AbortController().signal,
   });
   assert.deepEqual(envBlocked, { cancel: true });
-  assert.match(envFailed.notifications.at(-1)!.message, /PI_ACCOUNT failed closed/);
+  assert.match(envFailed.notifications.at(-1)!.message, /PI_ACCOUNT 指定的 Codex 账户认证失败，已阻止请求/);
   await envFailed.emit("session_shutdown");
   delete process.env.PI_ACCOUNT;
 
@@ -796,7 +796,7 @@ it("keeps the latest session-scoped account across /tree and cancels unauthentic
     signal: new AbortController().signal,
   });
   assert.deepEqual(envInvalidBlocked, { cancel: true });
-  assert.match(envInvalid.notifications.at(-1)!.message, /Cannot summarize branch: PI_ACCOUNT must name a saved account/);
+  assert.match(envInvalid.notifications.at(-1)!.message, /无法生成分支摘要：PI_ACCOUNT 必须是已保存的账户名/);
   assert.equal(envErrorAuthCalls, 0);
   await envInvalid.emit("session_shutdown");
   delete process.env.PI_ACCOUNT;
@@ -814,7 +814,7 @@ it("keeps the latest session-scoped account across /tree and cancels unauthentic
     signal: new AbortController().signal,
   });
   assert.deepEqual(busyBlocked, { cancel: true });
-  assert.match(busy.notifications.at(-1)!.message, /Cannot summarize branch:.*\/codex/);
+  assert.match(busy.notifications.at(-1)!.message, /无法生成分支摘要：.*\/codex/);
   assert.equal(busyAuthCalls, 0);
   await busy.emit("session_shutdown");
   state.set();

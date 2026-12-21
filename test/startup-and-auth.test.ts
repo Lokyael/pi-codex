@@ -107,7 +107,7 @@ describe("Startup, authentication and account selection", () => {
     await harness2.emit("session_start");
     assert.equal(harness2.setModelCalls.length, 0);
     assert.ok(
-      harness2.notifications.some((n) => /Could not auto-select the default Codex model: .*not in Pi's model registry/.test(n.message)),
+      harness2.notifications.some((n) => /无法自动选择默认 Codex 模型：.*not in Pi's model registry/.test(n.message)),
     );
   });
 
@@ -217,7 +217,7 @@ describe("Startup, authentication and account selection", () => {
       await h.emit("session_start");
       assert.ok(Date.now() - start < 1_000);
       assert.equal(h.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
-      assert.equal(h.lastStatus(), "work [auth error]");
+      assert.equal(h.lastStatus(), "work [认证错误]");
       await h.emit("session_shutdown");
     });
   }
@@ -319,7 +319,7 @@ describe("Startup, authentication and account selection", () => {
     await harness.emit("session_start");
     assert.equal(harness.runtimeApiKeys.get("openai-codex"), FAIL_CLOSED_API_KEY);
     assert.equal(harness.lastStatus(CODEX_STATUS_KEY), undefined);
-    assert.match(harness.notifications.at(-1)!.message, /unavailable/);
+    assert.match(harness.notifications.at(-1)!.message, /不可用/);
 
     await harness.emit("before_agent_start");
     await harness.emit("turn_start");
@@ -411,7 +411,7 @@ describe("Startup, authentication and account selection", () => {
     await harness.emit("before_agent_start");
     await harness.emit("turn_start");
     assert.equal(harness.runtimeApiKeys.get("openai-codex"), FAIL_CLOSED_API_KEY);
-    assert.equal(harness.lastStatus(CODEX_STATUS_KEY), "PI_ACCOUNT [auth error]");
+    assert.equal(harness.lastStatus(CODEX_STATUS_KEY), "PI_ACCOUNT [认证错误]");
     assert.equal(harness.abortCount, 1);
   });
 

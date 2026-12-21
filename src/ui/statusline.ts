@@ -13,7 +13,7 @@ type StatusInput = {
 export function statusline(input: StatusInput, now: number): { text?: string; next?: number } {
   if (input.model?.provider !== "openai-codex") return {};
   const name = terminalText(input.accountLabel);
-  if (input.authError) return { text: `${name} [auth error]` };
+  if (input.authError) return { text: `${name} [认证错误]` };
   const windows = projectQuota(input.quota, now);
   const group = selectCodexGroup(windows, input.model);
   const parts: string[] = [];

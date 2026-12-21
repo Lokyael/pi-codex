@@ -988,14 +988,16 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
     },
   });
   assert.deepEqual([...panel.harness.commands.keys()], ["codex"]);
-  assert.match(panel.text(), /P Probe/);
+  assert.match(panel.text(), /P 探测/);
   panel.key(up);
-  assert.doesNotMatch(panel.text(), /P Probe/);
+  assert.doesNotMatch(panel.text(), /P 探测/);
   panel.key("\x1b[B");
   const entriesBefore = panel.harness.entries.length;
   const noticesBefore = panel.harness.notifications.length;
   panel.key("p");
-  await until(() => panel.visible && panel.text().includes("Route match: gpt-6.2-sol 95% (1/1)"));
+  await until(() => panel.visible && panel.text().includes("路由  匹配 · 95% (1/1)"));
+  assert.match(panel.text(), /路由已保存/);
+  assert.doesNotMatch(panel.text(), /路由 \[匹配\]|gpt-6\.2-sol \(low\)/);
   assert.equal(panel.streamCalls.length, 3);
   assert.equal(panel.harness.entries.length, entriesBefore);
   assert.equal(panel.harness.notifications.length, noticesBefore, "completed probe renders in panel notice without duplicate toast");
@@ -1036,10 +1038,10 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
     },
   }, "id:x", "gpt-6.2-sol", "low", "v2");
   assert.equal(injected.length, 1);
-  assert.doesNotMatch(injected[0], /\x1b|evil|\[old\]/);
+  assert.doesNotMatch(injected[0], /\x1b|evil|\[旧版\]/);
   assert.match(injected[0], /92%/);
 
-  // Older-only bucket is tagged [old] and sanitized; failed run omits prior match ratio.
+  // Older-only bucket is tagged [旧版] and sanitized; failed run omits prior match ratio.
   const oldOnly = formatProbeInline({
     version: 1,
     buckets: {
@@ -1055,7 +1057,7 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
     },
   }, "id:x", "gpt-6.2-sol", "low", "v2");
   assert.doesNotMatch(oldOnly[0], /\x1b|evil/);
-  assert.match(oldOnly[0], /\[old\]$/);
+  assert.match(oldOnly[0], /\[旧版\]$/);
 
   const stoppedAfterMatch = formatProbeInline({
     version: 1,
@@ -1077,7 +1079,7 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", "v2");
-  assert.equal(stoppedAfterMatch[0], "Route stopped");
+  assert.equal(stoppedAfterMatch[0], "路由  已停止");
 
   const iqVerdictFormat = formatProbeInline({
     version: 1,
@@ -1108,7 +1110,7 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", "v2", "iq-v2");
-  assert.deepEqual(iqVerdictFormat, ["Route inconclusive", "IQ 75/100 (inconclusive)"]);
+  assert.deepEqual(iqVerdictFormat, ["路由  不确定", "智力  75 (基线 100) · L2 75% · L3 50% · 推理 400 · 不确定"]);
 
   // Baseline denominator is omitted when the latest IQ run stopped or produced no score.
   const iqNoScore = formatProbeInline({
@@ -1131,7 +1133,7 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", undefined, "iq-v2");
-  assert.deepEqual(iqNoScore, ["IQ stopped"]);
+  assert.deepEqual(iqNoScore, ["智力  已停止"]);
 
   const iqNullScore = formatProbeInline({
     version: 1,
@@ -1153,7 +1155,7 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", undefined, "iq-v2");
-  assert.deepEqual(iqNullScore, ["IQ — (inconclusive)"]);
+  assert.deepEqual(iqNullScore, ["智力  — · 不确定"]);
 
   const inconclusiveAfterMatch = formatProbeInline({
     version: 1,
@@ -1186,8 +1188,8 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", "v2", "iq-v2");
-  assert.equal(inconclusiveAfterMatch[0], "Route inconclusive: gpt-5.6-luna");
-  assert.equal(inconclusiveAfterMatch[1], "IQ stopped [old]");
+  assert.equal(inconclusiveAfterMatch[0], "路由  不确定 · gpt-5.6-luna");
+  assert.equal(inconclusiveAfterMatch[1], "智力  已停止 [旧版]");
 
   // Empty predictionName falls back to prediction instead of rendering a blank label.
   const emptyNameFallback = formatProbeInline({
@@ -1204,9 +1206,9 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", "v2");
-  assert.equal(emptyNameFallback[0], "Route match: gpt-6.2-sol 90% (1/1)");
+  assert.equal(emptyNameFallback[0], "路由  匹配 · 90% (1/1)");
 
-  // Empty activeRouteScorerVersion marks route results as [no data].
+  // Empty activeRouteScorerVersion marks route results as [无数据].
   const noDataRoute = formatProbeInline({
     version: 1,
     buckets: {
@@ -1221,9 +1223,60 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
       },
     },
   }, "id:x", "gpt-6.2-sol", "low", "");
-  assert.equal(noDataRoute[0], "Route match: gpt-6.2-sol 90% (1/1) [no data]");
+  assert.equal(noDataRoute[0], "路由  匹配 · 90% (1/1) [无数据]");
 
-  // Probe history lines reuse the same [no data] / [old] version tags as inline summaries.
+  // Perfect IQ matching its baseline omits redundant L2/L3 100% and base N; mismatch still shows predicted model.
+  const quietHealthy = formatProbeInline({
+    version: 1,
+    buckets: {
+      [probeBucketId({ accountKey: "id:x", modelId: "gpt-6.2-sol", effectiveEffort: "low", kind: "route", scorerVersion: "v2" })]: {
+        accountKey: "id:x", modelId: "gpt-6.2-sol", effectiveEffort: "low", kind: "route", scorerVersion: "v2", updatedAt: 20,
+        records: [{
+          kind: "route", at: 20, status: "ok", validSamples: 3, totalSamples: 3,
+          prediction: "gpt-5.6-luna", predictionName: "\x1b[31mgpt-5.6-luna\x1b[0m",
+          probability: 0.95, probabilityStatus: "reference_calibrated", verdict: "mismatch",
+          top4: [], latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0 },
+        }],
+      },
+      [probeBucketId({ accountKey: "id:x", modelId: "gpt-6.2-sol", effectiveEffort: "low", kind: "iq", scorerVersion: "iq-v2" })]: {
+        accountKey: "id:x", modelId: "gpt-6.2-sol", effectiveEffort: "low", kind: "iq", scorerVersion: "iq-v2", updatedAt: 20,
+        baseline: {
+          kind: "iq", at: 10, status: "ok", seed: 1, level: "quick", generatorId: "1.abc",
+          score: 100, l1: null, l2: 1, l3: 1, errors: 0, calls: 12, reasoningMedian: 79,
+          reasoningZeroShare: 0, tokensPerSecond: 40, verdict: "trustworthy", drift: [], latencyMs: 1,
+          usage: { input: 1, output: 1, cacheRead: 0 },
+        },
+        records: [{
+          kind: "iq", at: 20, status: "ok", seed: 2, level: "quick", generatorId: "1.abc",
+          score: 100, l1: null, l2: 1, l3: 1, errors: 0, calls: 12, reasoningMedian: 79,
+          reasoningZeroShare: 0, tokensPerSecond: 40, verdict: "trustworthy", drift: [], latencyMs: 1,
+          usage: { input: 1, output: 1, cacheRead: 0 },
+        }],
+      },
+    },
+  }, "id:x", "gpt-6.2-sol", "low", "v2", "iq-v2");
+  assert.deepEqual(quietHealthy, [
+    "路由  不匹配 · gpt-5.6-luna 95% (0/1)",
+    "智力  100 · 推理 79",
+  ]);
+
+  const withL1 = formatProbeInline({
+    version: 1,
+    buckets: {
+      [probeBucketId({ accountKey: "id:x", modelId: "gpt-6.2-sol", effectiveEffort: "low", kind: "iq", scorerVersion: "iq-v2" })]: {
+        accountKey: "id:x", modelId: "gpt-6.2-sol", effectiveEffort: "low", kind: "iq", scorerVersion: "iq-v2", updatedAt: 20,
+        records: [{
+          kind: "iq", at: 20, status: "ok", seed: 2, level: "quick", generatorId: "1.abc",
+          score: 60, l1: 0.5, l2: 0.75, l3: 0.25, errors: 0, calls: 12, reasoningMedian: 120,
+          reasoningZeroShare: 0, tokensPerSecond: 40, verdict: "trustworthy", drift: [], latencyMs: 1,
+          usage: { input: 1, output: 1, cacheRead: 0 },
+        }],
+      },
+    },
+  }, "id:x", "gpt-6.2-sol", "low", "v2", "iq-v2");
+  assert.deepEqual(withL1, ["智力  60 · L1 50% · L2 75% · L3 25% · 推理 120"]);
+
+  // 探测历史 lines reuse the same [无数据] / [旧版] version tags as inline summaries.
   const historySample = {
     version: 1 as const,
     buckets: {
@@ -1248,8 +1301,8 @@ it("wires manual Probe into /codex (TUI and RPC), sanitizes ANSI, cancels on dri
     },
   };
   const historyNoData = formatHistoryLines("work", "id:x", "gpt-6.2-sol", "low", historySample, "", "iq-v2").join("\n");
-  assert.match(historyNoData, /Route \(v1\) \[no data\]:/);
-  assert.match(historyNoData, /IQ \(iq-v1\) \[old\]:/);
+  assert.match(historyNoData, /路由（v1） \[无数据\]：/);
+  assert.match(historyNoData, /智力（iq-v1） \[旧版\]：/);
 });
 
 it("handles RPC corrupt-store warning, thinking/model changes, 429 in full mode, and consumption after switch", async (t) => {
@@ -1258,7 +1311,7 @@ it("handles RPC corrupt-store warning, thinking/model changes, 429 in full mode,
     onAfterConfirm: () => thinkingChanged.setThinking("high"),
   });
   thinkingChanged.key("p");
-  await until(() => thinkingChanged.visible && thinkingChanged.text().includes("thinking level changed"));
+  await until(() => thinkingChanged.visible && thinkingChanged.text().includes("推理档位已变更"));
   assert.equal(thinkingChanged.streamCalls.length, 0);
   thinkingChanged.key(esc);
   await thinkingChanged.close();
@@ -1271,26 +1324,26 @@ it("handles RPC corrupt-store warning, thinking/model changes, 429 in full mode,
   const corrupt = await openPanelWithProbes(t, {
     probeStore: new ProbeStore(new FileAccountStorageBackend(probeFile)),
   });
-  assert.match(corrupt.text(), /Probe history unavailable/);
+  assert.match(corrupt.text(), /探测历史不可用/);
   assert.equal(readFileSync(probeFile, "utf8"), '{"version":1,"buckets":');
   corrupt.key(esc);
   corrupt.harness.ctx.mode = "rpc";
   let rpcTitle = "";
   corrupt.harness.ctx.ui.select = async (title: string) => { rpcTitle = title; return undefined; };
   await corrupt.harness.commands.get("codex")!.handler("", corrupt.harness.ctx);
-  assert.match(rpcTitle, /Probe history unavailable/);
+  assert.match(rpcTitle, /探测历史不可用/);
   await corrupt.close();
 
   // Full check: route 429 skips IQ and never writes quota backoff.
   const limited = await openPanelWithProbes(t, {
-    select: async (_title, opts) => opts.find((o) => o.startsWith("Full check")),
+    select: async (_title, opts) => opts.find((o) => o.startsWith("完整探测")),
     streamModel: async (_m, _c, opts) => {
       opts.onResponse?.({ status: 429, headers: { "retry-after": "120" } });
       return assistantReply("", { stopReason: "error", errorMessage: "HTTP 429" });
     },
   });
   limited.key("p");
-  await until(() => limited.visible && limited.text().includes("stopped on HTTP 429"));
+  await until(() => limited.visible && limited.text().includes("HTTP 429 停止"));
   assert.equal(limited.streamCalls.length, 1);
   assert.equal((await limited.cache.readAsync()).backoff, undefined);
   limited.key(esc);
@@ -1325,7 +1378,7 @@ it("handles RPC corrupt-store warning, thinking/model changes, 429 in full mode,
   let fullCalls = 0;
   let routeSavedObserved = false;
   const fullCancel = await openPanelWithProbes(t, {
-    select: async (_title, opts) => opts.find((o) => o.startsWith("Full check")),
+    select: async (_title, opts) => opts.find((o) => o.startsWith("完整探测")),
     streamModel: async (_m, _c, opts) => {
       fullCalls += 1;
       if (fullCalls === 4) {
@@ -1351,7 +1404,7 @@ it("handles RPC corrupt-store warning, thinking/model changes, 429 in full mode,
   await until(() =>
     routeSavedObserved &&
     fullCancel.visible &&
-    fullCancel.text().replace(/\s+/g, " ").includes("IQ probe cancelled (route record saved).")
+    fullCancel.text().replace(/\s+/g, "").includes("智力探测已取消（路由记录已保存）。")
   );
   assert.equal(fullCancel.harness.notifications.length, fullNoticesBefore, "partial save cancel renders in panel notice without duplicate toast");
   const fullBuckets = Object.values((await fullCancel.probes.readAsync()).buckets);
@@ -1421,7 +1474,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   });
   assert.equal(upToDate.ready, true);
   assert.equal(upToDate.tone, "info");
-  assert.match(upToDate.notice ?? "", /already up to date/i);
+  assert.match(upToDate.notice ?? "", /已是最新/);
   assert.equal(confirms.length, 0);
   assert.equal(chunkHits.length, 0);
 
@@ -1447,10 +1500,10 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   });
   assert.equal(appliedUpdate.ready, true);
   assert.equal(appliedUpdate.tone, "info");
-  assert.match(appliedUpdate.notice ?? "", /Dubias data updated/);
+  assert.match(appliedUpdate.notice ?? "", /Dubias 参考库已更新/);
   assert.equal(readLocalDubiasData(dubiasDir)?.sha256, shaV2);
 
-  // Hides P Probe when the current Codex model is outside availableModelIds.
+  // Hides P 探测 when the current Codex model is outside availableModelIds.
   const workRestricted = { ...makeOAuthCredential("work"), availableModelIds: ["gpt-6.3-astra"] };
   const restrictedStore = new AccountStore(new InMemoryAccountStorageBackend());
   await restrictedStore.write({ version: 1, accounts: { work: workRestricted } });
@@ -1475,7 +1528,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   });
   const restrictedClosed = restrictedHarness.commands.get("codex")!.handler("", restrictedHarness.ctx);
   await until(() => !!restrictedView);
-  assert.doesNotMatch(stripVTControlCharacters(restrictedView!.render(80).join("\n")), /P Probe/);
+  assert.doesNotMatch(stripVTControlCharacters(restrictedView!.render(80).join("\n")), /P 探测/);
   restrictedView!.handleInput!(esc);
   await restrictedHarness.emit("session_shutdown");
   await restrictedClosed;
@@ -1533,7 +1586,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   });
   harness.ctx.ui.select = async (_t: string, opts: string[]) => {
     menuLabels.push(...opts);
-    return opts.find((o) => o.startsWith("IQ check"));
+    return opts.find((o) => o.startsWith("智力检测"));
   };
   (harness.ctx.ui as any).confirm = async (_t: string, msg: string) => {
     confirmText = msg;
@@ -1552,14 +1605,14 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
     now: () => 5000,
     deps: { dubiasDir: repairDir },
   });
-  assert.ok(menuLabels.some((label) => label === "Update or repair Dubias reference data"));
-  assert.match(confirmText, /could not read pi-codex-probes\.json/);
-  assert.doesNotMatch(confirmText, /is corrupt/);
+  assert.ok(menuLabels.some((label) => label === "更新或修复 Dubias 参考库"));
+  assert.match(confirmText, /无法读取 pi-codex-probes\.json/);
+  assert.doesNotMatch(confirmText, /已损坏/);
 
   // Selecting "data" on a corrupt local detector offers pinned repair (no update manifest fetch).
   let repairConfirmTitle = "";
   let repairConfirmMsg = "";
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o === "Update or repair Dubias reference data");
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o === "更新或修复 Dubias 参考库");
   (harness.ctx.ui as any).confirm = async (title: string, msg: string) => {
     repairConfirmTitle = title;
     repairConfirmMsg = msg;
@@ -1581,14 +1634,14 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
       fetchFn: (async () => { throw new Error("unexpected fetch"); }) as typeof fetch,
     },
   });
-  assert.equal(repairConfirmTitle, "Repair Dubias reference data?");
-  assert.match(repairConfirmMsg, /failed verification and will be repaired/);
-  assert.match(repairConfirmMsg, /dir 0700, files 0600/);
+  assert.equal(repairConfirmTitle, "修复 Dubias 参考库？");
+  assert.match(repairConfirmMsg, /校验失败/);
+  assert.match(repairConfirmMsg, /目录 0700，文件 0600/);
   assert.ok(repairConfirmMsg.includes(repairDir), "confirm text reflects custom dubiasDir");
 
   // Route menu on a corrupt local detector also triggers pinned repair (not fresh download) and preserves the error tone.
   let routeRepairTitle = "";
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("Route fingerprint"));
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("路由指纹"));
   (harness.ctx.ui as any).confirm = async (title: string) => {
     if (title.includes("Dubias")) routeRepairTitle = title;
     return true;
@@ -1609,7 +1662,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
       fetchFn: (async () => { throw new Error("offline"); }) as typeof fetch,
     },
   });
-  assert.equal(routeRepairTitle, "Repair Dubias reference data?");
+  assert.equal(routeRepairTitle, "修复 Dubias 参考库？");
   assert.equal(routeAfterRepair?.tone, "error");
 
   // Route menu rejects a tampered pinned payload during repair and returns an error notice.
@@ -1650,7 +1703,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   assert.equal(vanishedUpdate.ready, false);
 
   harness.notifications.length = 0;
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("IQ check"));
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("智力检测"));
   (harness.ctx.ui as any).confirm = async () => true;
   const authNotice = await runProbeMenu(harness.ctx as any, {
     account: "work",
@@ -1665,7 +1718,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
     now: () => 5000,
     deps: { dubiasDir: repairDir },
   });
-  assert.deepEqual(authNotice, { message: "IQ probe failed (auth_changed).", tone: "error" });
+  assert.deepEqual(authNotice, { message: "智力探测失败（auth_changed）", tone: "error" });
   assert.equal(harness.notifications.filter((n) => n.message.includes("Task failed")).length, 0);
 
   let becomeStale = true;
@@ -1703,7 +1756,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   let fullSavedCalls = 0;
   let iqRecordSaved = false;
   const fullCancelAfterSave = await openPanelWithProbes(t, {
-    select: async (_title, opts) => opts.find((o) => o.startsWith("Full check")),
+    select: async (_title, opts) => opts.find((o) => o.startsWith("完整探测")),
     streamModel: async () => {
       fullSavedCalls += 1;
       if (fullSavedCalls <= 3) {
@@ -1727,7 +1780,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   await until(() =>
     iqRecordSaved &&
     fullCancelAfterSave.visible &&
-    fullCancelAfterSave.text().replace(/\s+/g, " ").includes("Probe cancelled after saving route and IQ records.")
+    fullCancelAfterSave.text().replace(/\s+/g, "").includes("探测已取消（路由与智力记录已保存）。")
   );
   assert.equal(fullCancelAfterSave.harness.notifications.length, fullAfterSaveNotices, "no duplicate toast on partial save cancel");
   fullCancelAfterSave.key(esc);
@@ -1737,7 +1790,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   let iqOnlySaved = false;
   let iqOnlyIdx = 0;
   const iqCancelAfterSave = await openPanelWithProbes(t, {
-    select: async (_title, opts) => opts.find((o) => o.startsWith("IQ check")),
+    select: async (_title, opts) => opts.find((o) => o.startsWith("智力检测")),
     streamModel: async () => {
       const task = buildTasks(9, "quick")[iqOnlyIdx++];
       return assistantReply(task ? `ANSWER: ${task.answer}` : "ANSWER: 0");
@@ -1755,7 +1808,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   await until(() =>
     iqOnlySaved &&
     iqCancelAfterSave.visible &&
-    iqCancelAfterSave.text().replace(/\s+/g, " ").includes("Probe cancelled after saving IQ record.")
+    iqCancelAfterSave.text().replace(/\s+/g, "").includes("探测已取消（智力记录已保存）。")
   );
   assert.equal(iqCancelAfterSave.harness.notifications.length, iqOnlyNotices, "no duplicate toast on partial save cancel");
   iqCancelAfterSave.key(esc);
@@ -1764,7 +1817,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   // Standalone route check cancelled right after saving also reports that the route record was persisted.
   let routeOnlySaved = false;
   const routeCancelAfterSave = await openPanelWithProbes(t, {
-    select: async (_title, opts) => opts.find((o) => o.startsWith("Route fingerprint")),
+    select: async (_title, opts) => opts.find((o) => o.startsWith("路由指纹")),
     streamModel: async () => assistantReply(Array.from({ length: 220 }, (_, i) => String((i % 200) + 1)).join(", ")),
   });
   const origRouteAppend = routeCancelAfterSave.probes.appendRecord.bind(routeCancelAfterSave.probes);
@@ -1779,7 +1832,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
   await until(() =>
     routeOnlySaved &&
     routeCancelAfterSave.visible &&
-    routeCancelAfterSave.text().replace(/\s+/g, " ").includes("Probe cancelled after saving route record.")
+    routeCancelAfterSave.text().replace(/\s+/g, "").includes("探测已取消（路由记录已保存）。")
   );
   assert.equal(routeCancelAfterSave.harness.notifications.length, routeOnlyNotices, "no duplicate toast on route save cancel");
   routeCancelAfterSave.key(esc);
@@ -1817,7 +1870,7 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
     return origLatestAnchor(...args);
   };
   let transientConfirmMsg = "";
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("IQ check"));
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("智力检测"));
   (harness.ctx.ui as any).confirm = async (_t: string, msg: string) => {
     transientConfirmMsg = msg;
     return true;
@@ -1838,9 +1891,9 @@ it("handles Dubias download/update confirm flows, up-to-date skip, unavailable-m
       streamModel: async () => assistantReply("ANSWER: wrong"),
     },
   });
-  assert.match(transientConfirmMsg, /could not read pi-codex-probes\.json/);
+  assert.match(transientConfirmMsg, /无法读取 pi-codex-probes\.json/);
   assert.equal(anchorChecked, true);
-  assert.match(transientNotice?.message ?? "", /drift:/);
+  assert.match(transientNotice?.message ?? "", /漂移：/);
   assert.equal(transientNotice?.tone, "warning");
 });
 
@@ -1850,7 +1903,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   t.after(tmp.cleanup);
   const harness = createMockPiHarness({ initialModel: gpt62Model, mode: "rpc" });
   let busyCalls = 0;
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("Route"));
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("路由指纹"));
   let idle = true;
   harness.ctx.isIdle = () => idle;
   (harness.ctx.ui as any).confirm = async () => { idle = false; return true; };
@@ -1873,11 +1926,11 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   });
   assert.equal(busyCalls, 0);
   assert.equal(busyNotice?.tone, "warning");
-  assert.match(busyNotice?.message ?? "", /became busy/);
+  assert.match(busyNotice?.message ?? "", /正忙/);
 
   // Full mode escalates severity from warning (route mismatch) to error (IQ error).
   idle = true;
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("Full check"));
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("完整探测"));
   (harness.ctx.ui as any).confirm = async () => true;
   let verifyCount = 0;
   let seq = 0;
@@ -1907,14 +1960,14 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   });
   assert.equal(seq, 3);
   assert.equal(escalated?.tone, "error");
-  assert.match(escalated?.message ?? "", /Route \[mismatch\]/);
-  assert.match(escalated?.message ?? "", /IQ probe failed \(auth_changed\)/);
+  assert.match(escalated?.message ?? "", /路由 \[不匹配\]/);
+  assert.match(escalated?.message ?? "", /智力探测失败（auth_changed）/);
 
   // IQ-only run verifies once per task without an extra redundant pre-loop verify.
   let iqVerifyCount = 0;
   let iqTaskIdx = 0;
   const iqTasks = buildTasks(1, "quick");
-  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("IQ check"));
+  harness.ctx.ui.select = async (_t: string, opts: string[]) => opts.find((o) => o.startsWith("智力检测"));
   (harness.ctx.ui as any).confirm = async () => true;
   await runProbeMenu(harness.ctx as any, {
     account: "work",
@@ -2054,7 +2107,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
     verdict: "match", top4: [], latencyMs: 10, usage: { input: 1, output: 1, cacheRead: 0 },
   });
   probeWatcher!();
-  await until(() => stripVTControlCharacters(spyView!.render(80).join("\n")).includes("Route match: gpt-6.2-sol"));
+  await until(() => stripVTControlCharacters(spyView!.render(80).join("\n")).includes("路由  匹配 · 91% (1/1)"));
   assert.equal(cacheReads, readsAfterOpen, "probe write must not trigger a quota cache reload");
   spyView!.handleInput!(esc);
   await spyHarness.emit("session_shutdown");
@@ -2162,7 +2215,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
       now: () => 5000,
     });
     writeFileSync(join(staleDir, "shared_detector.bin"), "corrupted", { mode: 0o600 });
-    return opts.find((o) => o.startsWith("Route fingerprint"));
+    return opts.find((o) => o.startsWith("路由指纹"));
   };
   let staleRepairTitle = "";
   (staleHarness.ctx.ui as any).confirm = async (title: string) => {
@@ -2182,10 +2235,10 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
     now: () => 5000,
     deps: { dubiasDir: staleDir },
   });
-  assert.equal(staleRepairTitle, "Repair Dubias reference data?");
+  assert.equal(staleRepairTitle, "修复 Dubias 参考库？");
 
   // Panel renders fail-closed fallback notices with error tone (not warning),
-  // and live-updates [no data] -> current when pi-codex-dubias/ is populated while open.
+  // and live-updates [无数据] -> current when pi-codex-dubias/ is populated while open.
   const dubiasWatchTmp = makeTempDir("pi-codex-dubias-watch-");
   t.after(dubiasWatchTmp.cleanup);
   const watchWork = makeOAuthCredential("work");
@@ -2223,7 +2276,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   });
   const watchClosed = watchHarness.commands.get("codex")!.handler("", watchHarness.ctx);
   await until(() => !!watchView);
-  assert.match(watchView!.render(90).join("\n"), /\[no data\]/);
+  assert.match(watchView!.render(90).join("\n"), /\[无数据\]/);
   await downloadDubiasData({
     dir: join(dubiasWatchTmp.dir, "pi-codex-dubias"),
     signal: new AbortController().signal,
@@ -2233,7 +2286,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
     fetchFn: makeBundleFetch(watchRaw) as typeof fetch,
     now: () => 5000,
   });
-  await until(() => !watchView!.render(90).join("\n").includes("[no data]"));
+  await until(() => !watchView!.render(90).join("\n").includes("[无数据]"));
   watchView!.handleInput!(esc);
   await watchHarness.emit("session_shutdown");
   await watchClosed;
@@ -2260,7 +2313,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   });
   const failClosedPromise = failClosedHarness.commands.get("codex")!.handler("", failClosedHarness.ctx);
   await until(() => !!failView);
-  assert.match(failView!.render(90).join("\n"), /<error>Saved login changed or unavailable\. Select it again with \/codex\.<\/error>/);
+  assert.match(failView!.render(90).join("\n"), /<error>已保存的登录态已变更或不可用，请通过 \/codex 重新选择。<\/error>/);
   failView!.handleInput!(esc);
   await failClosedHarness.emit("session_shutdown");
   await failClosedPromise;
@@ -2291,7 +2344,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   const errPromise = errRefreshHarness.commands.get("codex")!.handler("", errRefreshHarness.ctx);
   await until(() => !!errView);
   errView!.handleInput!("r");
-  await until(() => errView!.render(90).join("\n").includes("<error>work:"));
+  await until(() => errView!.render(90).join("\n").includes("<error>work："));
   errView!.handleInput!(esc);
   await errRefreshHarness.emit("session_shutdown");
   await errPromise;
@@ -2324,7 +2377,7 @@ it("aborts probes on input, before_agent_start, normal-turn 403/429, post-confir
   batchView!.handleInput!("\x1b[B");
   batchView!.handleInput!("\x1b[B");
   batchView!.handleInput!("\r");
-  await until(() => batchView!.render(90).join("\n").includes("skipped or failed"));
+  await until(() => batchView!.render(90).join("\n").includes("跳过或失败"));
   batchView!.handleInput!(up);
   batchView!.handleInput!(up);
   await until(() => batchView!.render(90).join("\n").includes("<error>Codex usage endpoint returned 500.</error>"));

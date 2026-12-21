@@ -38,13 +38,13 @@ export function codexResetCount(report: Pick<UsageReport, "metrics">): number | 
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-const DEFAULT_RESET = { title: "Full reset", description: "Reset your current usage limits." };
+const DEFAULT_RESET = { title: "完整重置", description: "重置当前用量限额。" };
 
 export function resetOptionExpiration(option: CodexResetOption): string {
-  if (option.expiresAt === undefined) return "Does not expire.";
+  if (option.expiresAt === undefined) return "永不过期。";
   const expiration = new Date(option.expiresAt * 1_000);
-  if (Number.isNaN(expiration.getTime())) return "Expiration unavailable.";
-  return `Expires ${expiration.toLocaleString()}.`;
+  if (Number.isNaN(expiration.getTime())) return "过期时间不可用。";
+  return `过期时间：${expiration.toLocaleString()}。`;
 }
 
 export function resetConfirmationLines(option: CodexResetOption): string[] {
@@ -52,7 +52,7 @@ export function resetConfirmationLines(option: CodexResetOption): string[] {
     option.title,
     resetOptionExpiration(option),
     option.description,
-    "This consumes one earned reset for the current OpenAI Codex account.",
+    "将消耗当前账户的一次重置额度。",
   ];
 }
 
@@ -61,17 +61,13 @@ export function formatCodexResetOutcome(
   remainingCount: number | undefined,
 ): string {
   const remaining =
-    remainingCount === undefined ? "" : ` You have ${remainingCount} ${resetLabel(remainingCount)} left.`;
-  if (outcome.code === "reset") return `Usage reset.${remaining}`;
-  if (outcome.code === "already_redeemed") return `Usage reset was already completed.${remaining}`;
+    remainingCount === undefined ? "" : ` 剩余 ${remainingCount} 次可用重置。`;
+  if (outcome.code === "reset") return `额度已重置。${remaining}`;
+  if (outcome.code === "already_redeemed") return `本次额度重置已完成。${remaining}`;
   if (outcome.code === "nothing_to_reset") {
-    return "Your usage does not need a reset right now.";
+    return "当前用量无需重置。";
   }
-  return "No usage limit resets are available.";
-}
-
-export function resetLabel(count: number): string {
-  return count === 1 ? "usage limit reset" : "usage limit resets";
+  return "暂无可用重置额度。";
 }
 
 export function verifyCodexResetAuth(

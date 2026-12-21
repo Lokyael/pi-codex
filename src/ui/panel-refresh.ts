@@ -12,15 +12,15 @@ export function panelRefresh(
   return async (name, signal, progress) => {
     if (name !== undefined) {
       const row = rows.find((item) => item.name === name);
-      if (!row) throw new Error("Account no longer available.");
+      if (!row) throw new Error("账户已不可用。");
       row.issue = undefined;
       row.issueTone = undefined;
       const outcome = await controller.manualRefresh({
         accountKey: row.key, signal, resolveAuth: () => resolve(row, signal),
       });
-      if (outcome.status === "cooldown") return { message: `${name}: next refresh in ${Math.ceil(outcome.remainingMs / 1000)}s`, tone: "warning" };
+      if (outcome.status === "cooldown") return { message: `${name}：${Math.ceil(outcome.remainingMs / 1000)}s 后可刷新`, tone: "warning" };
       if (outcome.status === "backoff") return { message: formatBackoffShort(outcome.backoff, now()), tone: "warning" };
-      if (outcome.status === "error") return { message: `${name}: ${outcome.message}`, tone: "error" };
+      if (outcome.status === "error") return { message: `${name}：${outcome.message}`, tone: "error" };
       return "";
     }
 
@@ -52,7 +52,7 @@ export function panelRefresh(
     const skipped = results.length - updated - cached;
     const hasError = results.some((item) => item.status === "error");
     return {
-      message: `${updated} updated · ${cached} cached${skipped ? ` · ${skipped} skipped or failed` : ""}`,
+      message: `已更新 ${updated} · 缓存 ${cached}${skipped ? ` · 跳过或失败 ${skipped}` : ""}`,
       tone: hasError ? "error" : skipped ? "warning" : "info",
     };
   };

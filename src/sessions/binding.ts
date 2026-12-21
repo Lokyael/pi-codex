@@ -8,7 +8,7 @@ import { rankAccounts } from "./allocation.ts";
 import type { SessionOccupancy } from "./occupancy.ts";
 
 export const ACCOUNT_SELECTION_ENTRY_TYPE = "pi-codex-selection";
-const INVALID_SELECTION_MESSAGE = "Cannot verify the saved Codex login. Select it again with /codex.";
+const INVALID_SELECTION_MESSAGE = "无法核验已保存的 Codex 登录态，请通过 /codex 重新选择。";
 
 type Selection = { account: string; key: string } | { account: null; key?: never };
 type EntryData = Selection & { version: 1; sessionId: string };

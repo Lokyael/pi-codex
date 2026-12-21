@@ -76,6 +76,6 @@ export function readEnvironmentAccount(): { account?: string; error?: string } {
   if (parsed.ok) return { account: parsed.name };
   return {
     error:
-      "PI_ACCOUNT must name a saved account (1-64 letters, numbers, dots, underscores, or hyphens). Unset it and restart Pi to restore session selection.",
+      "PI_ACCOUNT 必须是已保存的账户名（1–64 位字母、数字、._-）。取消后重启 Pi 可恢复会话选择。",
   };
 }

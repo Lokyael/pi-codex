@@ -1,3 +1,4 @@
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { terminalText } from "../shared/values.ts";
 import { capacityView } from "../quota/capacity.ts";
 import { projectQuota, type AccountQuota, type ProjectedWindow } from "../quota/windows.ts";
@@ -50,15 +51,41 @@ export function formatQuotaWindow(w: ProjectedWindow | undefined, now: number) {
   };
 }
 
+function padRightWidth(text: string, width: number): string {
+  return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
+}
+
+const VERDICT_LABELS: Record<string, string> = {
+  match: "匹配",
+  mismatch: "不匹配",
+  inconclusive: "不确定",
+  trustworthy: "可信",
+  questionable: "存疑",
+  untrustworthy: "不可信",
+  stopped: "已停止",
+  error: "错误",
+};
+
+export function probeVerdictLabel(verdict: string): string {
+  const safe = terminalText(verdict);
+  return VERDICT_LABELS[safe] ?? safe;
+}
+
 export function usageFacts(entry: AccountQuota | undefined, layout: "inline" | "full"): string[] {
   const inline = layout === "inline";
-  const facts = (entry?.notes ?? []).map(terminalText);
+  const facts = (entry?.notes ?? []).map((note) => terminalText(note).replace(/^Plan:\s*/u, "套餐："));
   for (const metric of entry?.metrics ?? []) {
     const value = terminalText(String(metric.value));
-    if (metric.id === "reset-credits") facts.push(inline ? `Resets: ${value}` : `Usage limit resets: ${value} available`);
-    if (metric.id === "credits") facts.push(`Credits: ${value}`);
+    if (metric.id === "reset-credits") {
+      if (inline && (metric.value === 0 || metric.value === "0")) continue;
+      facts.push(inline ? `重置：${value}` : `可用重置：${value} 次`);
+    }
+    if (metric.id === "credits") {
+      if (inline && (metric.value === "none" || metric.value === 0 || metric.value === "0")) continue;
+      facts.push(`点数：${value}`);
+    }
   }
-  if (!entry?.windows.length && !facts.length) facts.push(inline ? "No cached usage" : "No cached Codex usage data yet.");
+  if (!entry?.windows.length && !facts.length) facts.push("暂无缓存额度");
   return facts;
 }
 
@@ -67,24 +94,28 @@ export function quotaLabel(w: ProjectedWindow): string {
 }
 
 export function formatCodexUsageDetail(name: string, entry: AccountQuota | undefined, now: number): string[] {
-  const lines = [`Account: ${terminalText(name)}`, ""];
+  const lines = [`账户：${terminalText(name)}`, ""];
   const windows = projectQuota(entry, now);
   for (const w of windows) {
     const value = formatQuotaWindow(w, now);
-    const label = `${quotaLabel(w)} limit:`;
-    const reset = value?.countdown ? `   resets in ${value.countdown}` : "";
-    lines.push(`${label.padEnd(16)}${value ? `${value.percent} left${reset}` : "—"}`);
+    const label = `${quotaLabel(w)} 限额：`;
+    const reset = value?.countdown ? `   重置于 ${value.countdown}` : "";
+    lines.push(`${padRightWidth(label, 14)}${value ? `剩余 ${value.percent}${reset}` : "—"}`);
   }
   const { ratio, effective } = formatCapacity(entry, windows, now);
-  if (windows.some((w) => w.groupId === "codex")) lines.push(`E:              ${effective?.percent ?? "—"}`);
-  if (ratio) lines.push(`K:              ${ratio}`);
+  if (windows.some((w) => w.groupId === "codex")) lines.push(`${padRightWidth("E：", 14)}${effective?.percent ?? "—"}`);
+  if (ratio) lines.push(`${padRightWidth("K：", 14)}${ratio}`);
   return [...lines, ...usageFacts(entry, "full")];
 }
 
 export function probeVersionTag(bucketVersion: string, activeVersion: string | undefined): string {
   if (activeVersion === undefined) return "";
-  if (activeVersion === "") return " [no data]";
-  return bucketVersion !== activeVersion ? " [old]" : "";
+  if (activeVersion === "") return " [无数据]";
+  return bucketVersion !== activeVersion ? " [旧版]" : "";
+}
+
+function percentInt(value: number | null | undefined): string | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? `${Math.round(value * 100)}%` : undefined;
 }
 
 export function formatProbeInline(
@@ -97,7 +128,7 @@ export function formatProbeInline(
 ): string[] {
   if (!data || !modelId || !effectiveEffort) return [];
   const buckets = accountProbeBuckets(data, accountKey, { modelId, effectiveEffort });
-  const parts: string[] = [];
+  const lines: string[] = [];
   const routeBuckets = buckets.filter((b) => b.kind === "route");
   const route = (activeRouteScorerVersion ? routeBuckets.find((b) => b.scorerVersion === activeRouteScorerVersion) : undefined) ?? routeBuckets[0];
   if (route) {
@@ -109,25 +140,45 @@ export function formatProbeInline(
         ? ` ${(stats.last.probability * 100).toFixed(0)}%`
         : "";
       const label = hasPrediction ? (stats.last.predictionName || stats.last.prediction!) : undefined;
+      const showLabel = label !== undefined && !(stats.last.verdict === "match" && stats.last.prediction === modelId);
       const ratio = decided && stats.validRuns > 0 ? ` (${stats.matchCount}/${stats.validRuns})` : "";
       const stale = probeVersionTag(route.scorerVersion, activeRouteScorerVersion);
-      const head = label !== undefined ? `Route ${terminalText(stats.last.verdict)}: ${terminalText(label)}` : `Route ${terminalText(stats.last.verdict)}`;
-      parts.push(`${head}${prob}${ratio}${stale}`);
+      const tail = showLabel ? `${terminalText(label)}${prob}${ratio}` : `${prob.trim()}${ratio}`.trim();
+      const detail = tail ? ` · ${tail}` : "";
+      lines.push(`路由  ${probeVerdictLabel(stats.last.verdict)}${detail}${stale}`);
     }
   }
   const iqBuckets = buckets.filter((b) => b.kind === "iq");
   const iq = (activeIqScorerVersion ? iqBuckets.find((b) => b.scorerVersion === activeIqScorerVersion) : undefined) ?? iqBuckets[0];
   if (iq) {
     const stats = computeIqStats(iq);
-    if (stats.last) {
-      const hasScore = stats.last.status === "ok" && stats.last.score !== null;
-      const base = hasScore && stats.baselineScore !== undefined ? `/${stats.baselineScore}` : "";
-      const drift = stats.last.drift.length ? " !" : "";
+    const last = stats.last;
+    if (last) {
       const stale = probeVersionTag(iq.scorerVersion, activeIqScorerVersion);
-      const verdictTag = stats.last.status === "ok" && stats.last.verdict !== "trustworthy" ? ` (${terminalText(stats.last.verdict)})` : "";
-      const head = stats.last.status === "ok" ? (hasScore ? `${stats.last.score}` : "—") : terminalText(stats.last.verdict);
-      parts.push(`IQ ${head}${base}${verdictTag}${drift}${stale}`);
+      if (last.status !== "ok") {
+        lines.push(`智力  ${probeVerdictLabel(last.verdict)}${stale}`);
+      } else {
+        const hasScore = last.score !== null;
+        const base = hasScore && stats.baselineScore !== undefined && stats.baselineScore !== last.score
+          ? ` (基线 ${stats.baselineScore})`
+          : "";
+        const segments = [hasScore ? `${last.score}${base}` : "—"];
+        if (hasScore) {
+          if (last.score! < 100) {
+            const l1 = percentInt(last.l1);
+            const l2 = percentInt(last.l2);
+            const l3 = percentInt(last.l3);
+            if (l1) segments.push(`L1 ${l1}`);
+            if (l2) segments.push(`L2 ${l2}`);
+            if (l3) segments.push(`L3 ${l3}`);
+          }
+          if (last.reasoningMedian !== null) segments.push(`推理 ${last.reasoningMedian}`);
+        }
+        if (last.verdict !== "trustworthy") segments.push(probeVerdictLabel(last.verdict));
+        const drift = last.drift.length ? " !" : "";
+        lines.push(`智力  ${segments.join(" · ")}${drift}${stale}`);
+      }
     }
   }
-  return parts;
+  return lines;
 }

@@ -10,6 +10,7 @@ import { FAIL_CLOSED_API_KEY } from "../src/accounts/auth.ts";
 import { normalizeCodexBackendPayload, quotaKey } from "../src/quota/client.ts";
 import { FileAccountStorageBackend } from "../src/shared/storage.ts";
 import { UsageCacheStore } from "../src/quota/store.ts";
+import { usageFacts } from "../src/ui/format.ts";
 import {
   createMockCodexAdapter, createMockPiHarness, makeCodexUsagePayload, makeJsonResponse, makeOAuthCredential, makeTempDir,
   codexModel as model, InMemoryAccountStorageBackend,
@@ -78,15 +79,15 @@ async function open(t: TestContext, names: string[], options: {
 
 it("previews accounts offline in a width-safe list and switches with one Enter", async (t) => {
   const panel = await open(t, ["work", "default2", "zzz"]);
-  assert.match(panel.text(), /Sessions[\s\S]*❯ ● work.* 1\n/);
+  assert.match(panel.text(), /会话[\s\S]*❯ ● work.* 1\n/);
   assert.doesNotMatch(panel.text(), /\bdefault\b|★|Updated|Status|Available/);
   assert.ok(panel.text().indexOf("default2") < panel.text().indexOf("work"));
-  assert.match(panel.text(), /work · No cached usage/);
-  assert.doesNotMatch(panel.text(), /Enter Switch|Esc Back/);
+  assert.match(panel.text(), /work · 暂无缓存额度/);
+  assert.doesNotMatch(panel.text(), /Enter 切换|Esc Back/);
   panel.key(enter, up);
   assert.match(panel.text(), /❯ +default2/);
-  assert.match(panel.text(), /Enter Switch +R Refresh +D Remove +Esc Close/);
-  assert.match(panel.text(24), /Sessions: 0[\s\S]*D Remove +Esc Close/);
+  assert.match(panel.text(), /Enter 切换 +R 刷新 +D 删除 +Esc 关闭/);
+  assert.match(panel.text(24), /会话：0[\s\S]*D 删除 +Esc 关闭/);
   for (const width of [1, 12, 24, 34, 45, 80]) {
     assert.ok(panel.lines(width).every((line) => visibleWidth(line) <= width));
   }
@@ -111,10 +112,10 @@ it("keeps K in the selected details and E in the table, compact layouts and RPC 
     return data;
   });
   const panel = await open(t, ["work", "other"], { cache });
-  assert.match(panel.text(), /5h +7d +E +Sessions/);
+  assert.match(panel.text(), /5h +7d +E +会话/);
   assert.match(panel.text(), /work +100% +5% \(1d\) +≈30% +1/);
-  assert.match(panel.text(), /Plan: plus · K≈6\.0× · Resets: 1/);
-  assert.match(panel.text(53), /5h +7d +E[\s\S]*Sessions: 1/);
+  assert.match(panel.text(), /套餐：plus · K≈6\.0× · 重置：1/);
+  assert.match(panel.text(53), /5h +7d +E[\s\S]*会话：1/);
   assert.match(panel.text(48), /E≈30%/);
   assert.match(panel.text(24), /7d 5% \(1d\)\n +E +≈30%[\s\S]*K≈6\.0×/);
   for (const width of [24, 42, 43, 50, 51, 60, 61, 80]) {
@@ -128,7 +129,7 @@ it("keeps K in the selected details and E in the table, compact layouts and RPC 
   let labels: string[] = [];
   panel.harness.ctx.ui.select = async (_, options) => { labels = options; return undefined; };
   await panel.harness.commands.get("codex")!.handler("", panel.harness.ctx);
-  assert.match(labels[1], /work · 5h 100% · 7d 5% \(1d\) · E≈30% · Sessions: 1/);
+  assert.match(labels[1], /work · 5h 100% · 7d 5% \(1d\) · E≈30% · 会话：1/);
   assert.deepEqual(panel.requests, []);
 });
 
@@ -200,17 +201,17 @@ it("shows only extra windows below the table and updates the focused model count
   await cache.recordSuccess({ accountKey: quotaKey(makeOAuthCredential("other")), fetchedAt: now, report });
   const panel = await open(t, ["work", "other"], { cache });
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
-  assert.doesNotMatch(panel.text(), /Spark|Plan:|Credits:|Resets:/);
+  assert.doesNotMatch(panel.text(), /Spark|套餐：|点数：|重置：/);
   panel.key(up);
-  assert.match(panel.text(), /other · Plan: plus · Credits: 42 · Resets: 1\nSpark 5h 10% \(1m\)/);
+  assert.match(panel.text(), /other · 套餐：plus · 点数：42 · 重置：1\nSpark 5h 10% \(1m\)/);
   assert.equal(panel.text().match(/82%/g)?.length, 1);
-  assert.match(panel.text(24), /Credits: 42[\s\S]*Spark 5h 10% \(1m\)/);
+  assert.match(panel.text(24), /点数：42[\s\S]*Spark 5h 10% \(1m\)/);
   const before = panel.repaints;
   t.mock.timers.tick(5_000);
   assert.equal(panel.repaints, before + 1);
   assert.match(panel.text(), /Spark 5h ≈100%/);
   panel.key(down);
-  assert.doesNotMatch(panel.text(), /Spark|Plan:|Credits:|Resets:/);
+  assert.doesNotMatch(panel.text(), /Spark|套餐：|点数：|重置：/);
   assert.deepEqual(panel.requests, []);
 });
 
@@ -227,7 +228,7 @@ it("keeps the selected account and shortcuts visible while paging through extra 
   assert.match(panel.text(), /Model-0 5h[\s\S]*PgUp\/PgDn 1\/2/);
   assert.ok(panel.lines().length <= 20);
   panel.key("\x1b[6~");
-  assert.match(panel.text(), /❯ ● work[\s\S]*Model-17 5h[\s\S]*U Use reset/);
+  assert.match(panel.text(), /❯ ● work[\s\S]*Model-17 5h[\s\S]*U 重置/);
   panel.key(up, down);
   assert.match(panel.text(), /Model-0 5h/);
   assert.deepEqual(panel.requests, []);
@@ -263,16 +264,16 @@ it("refreshes the selected inactive account in place without activation, duplica
     return makeJsonResponse(makeCodexUsagePayload());
   } });
   panel.key(up, "R", "r", enter, "d", "u");
-  assert.match(panel.text(), /Syncing other/);
+  assert.match(panel.text(), /同步中 other/);
   panel.key(down);
   await until(() => panel.requests.length > 0);
   release();
   await until(() => panel.text().includes("82%"));
   assert.match(panel.text(), /❯ ● work/);
   panel.key(up, "r");
-  await until(() => panel.text().includes("next refresh"));
-  assert.match(panel.text(), /Plan: plus · Resets: 1/);
-  assert.doesNotMatch(panel.text(), /U Use reset/);
+  await until(() => panel.text().includes("后可刷新"));
+  assert.match(panel.text(), /套餐：plus · 重置：1/);
+  assert.doesNotMatch(panel.text(), /U 重置/);
   panel.key("u", esc);
   await panel.closed;
   assert.deepEqual(panel.requests, ["other"]);
@@ -283,16 +284,16 @@ it("refreshes the selected inactive account in place without activation, duplica
 it("refreshes all serially in the open panel and updates the footer without chat notifications", async (t) => {
   const panel = await open(t, ["work", "expired", "other"]);
   panel.key(down, down);
-  assert.match(panel.text(), /❯ Refresh all/);
+  assert.match(panel.text(), /❯ 全部刷新/);
   panel.key(enter);
-  await until(() => panel.text().includes("2 updated"));
+  await until(() => panel.text().includes("已更新 2"));
   assert.deepEqual(panel.requests, ["work", "other"]);
   panel.key(up, up);
   assert.match(panel.text(), /❯ ● work +82% \(2h14m\) +64% \(5d\)/);
   assert.match(panel.text(), /other +82% \(2h14m\) +64% \(5d\)/);
   assert.match(panel.harness.lastStatus()!, /work · 5h 82%/);
   assert.equal(panel.harness.notifications.length, 0);
-  assert.match(panel.text(), /Resets: 1[\s\S]*U Use reset/);
+  assert.match(panel.text(), /重置：1[\s\S]*U 重置/);
 });
 
 it("requires confirmation for removal and reset shortcuts, retaining focus on cancellation", async (t) => {
@@ -309,10 +310,10 @@ it("requires confirmation for removal and reset shortcuts, retaining focus on ca
   assert.match(panel.text(), /❯ +other/);
   assert.ok((await panel.store.readAsync()).accounts.other);
   panel.key(down, "u", "r");
-  await until(() => panel.text().includes("U Use reset"));
+  await until(() => panel.text().includes("U 重置"));
   panel.key("u");
   await until(() => confirmations === 2 && panel.visible);
-  assert.match(panel.text(), /❯ ● work[\s\S]*U Use reset/);
+  assert.match(panel.text(), /❯ ● work[\s\S]*U 重置/);
   assert.deepEqual(paths, ["usage", "rate-limit-reset-credits"]);
 });
 
@@ -322,7 +323,7 @@ it("keeps the failed selection visible and blocks requests until a working login
     other: { ...state.accounts.other, availableModelIds: [false] },
   } }));
   panel.key(up, enter);
-  await until(() => panel.visible && panel.text().includes("Fail-closed"));
+  await until(() => panel.visible && panel.text().includes("已阻止请求"));
   assert.match(panel.text(), /❯ ● other/);
   assert.equal(panel.harness.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
   await panel.harness.emit("before_agent_start");
@@ -334,13 +335,13 @@ it("keeps the failed selection visible and blocks requests until a working login
   assert.deepEqual(panel.requests, []);
 });
 
-it("marks failed rows after Refresh all and previews their reason locally", async (t) => {
+it("marks failed rows after 全部刷新 and previews their reason locally", async (t) => {
   const panel = await open(t, ["work", "other"], { fetchFn: async (_, init) =>
     new Headers(init?.headers).get("chatgpt-account-id") === "other"
       ? makeJsonResponse({}, { status: 401, statusText: "Unauthorized" })
       : makeJsonResponse(makeCodexUsagePayload()) });
   panel.key(down, down, enter);
-  await until(() => panel.text().includes("1 updated"));
+  await until(() => panel.text().includes("已更新 1"));
   assert.match(panel.text(), /!other/);
   panel.key(down);
   assert.match(panel.text(), /401 Unauthorized/);
@@ -348,13 +349,33 @@ it("marks failed rows after Refresh all and previews their reason locally", asyn
   assert.equal(panel.harness.notifications.length, 0);
 });
 
+it("hides empty/zero credits and reset counts only in inline usage facts", () => {
+  const entry = {
+    windows: [{
+      id: "codex:primary", groupId: "codex", groupLabel: "Codex", label: "5h",
+      remaining: 80, usedPercent: 20, measuredAt: 1, resetsAt: 2,
+    }],
+    metrics: [
+      { id: "reset-credits", value: 0 },
+      { id: "credits", value: "none" },
+    ],
+    notes: ["Plan: plus"],
+  };
+  assert.deepEqual(usageFacts(entry, "inline"), ["套餐：plus"]);
+  assert.deepEqual(usageFacts(entry, "full"), ["套餐：plus", "可用重置：0 次", "点数：none"]);
+  const strZero = { ...entry, metrics: [{ id: "reset-credits", value: "0" }, { id: "credits", value: 0 }] };
+  assert.deepEqual(usageFacts(strZero, "inline"), ["套餐：plus"]);
+  const nonZero = { ...entry, metrics: [{ id: "reset-credits", value: 1 }, { id: "credits", value: "unlimited" }] };
+  assert.deepEqual(usageFacts(nonZero, "inline"), ["套餐：plus", "重置：1", "点数：unlimited"]);
+});
+
 it("keeps PI_ACCOUNT pinned and never queries an expired inactive credential", async (t) => {
   const panel = await open(t, ["work", "expired"], { pinned: "work" });
-  assert.doesNotMatch(panel.text(), /D Remove|Enter Switch/);
+  assert.doesNotMatch(panel.text(), /D 删除|Enter 切换/);
   panel.key("d", up, "r", enter);
-  assert.match(panel.text(), /❯ +expired[\s\S]*Token expired/);
-  assert.doesNotMatch(panel.text(), /Switch|R Refresh/);
-  assert.match(panel.text(), /D Remove/);
+  assert.match(panel.text(), /❯ +expired[\s\S]*令牌已过期/);
+  assert.doesNotMatch(panel.text(), /切换|R 刷新/);
+  assert.match(panel.text(), /D 删除/);
   assert.deepEqual(panel.requests, []);
   assert.equal(panel.harness.runtimeApiKeys.get("openai-codex"), makeOAuthCredential("work").access);
 });
@@ -377,10 +398,10 @@ it("degrades to offline account management without resetting corrupt cache guard
   backend.value = broken;
   const cache = new UsageCacheStore(backend);
   const panel = await open(t, ["work", "other"], { cache });
-  assert.match(panel.text(), /Quota cache unavailable/);
-  assert.doesNotMatch(panel.text(), /R Refresh/);
+  assert.match(panel.text(), /额度缓存不可用/);
+  assert.doesNotMatch(panel.text(), /R 刷新/);
   panel.key("r", enter);
-  assert.doesNotMatch(panel.text(), /Refresh all|U Use reset/);
+  assert.doesNotMatch(panel.text(), /全部刷新|U 重置/);
   panel.key("u", up, enter);
   await panel.closed;
   assert.equal(panel.harness.runtimeApiKeys.get(model.provider), makeOAuthCredential("other").access);
@@ -391,8 +412,8 @@ it("degrades to offline account management without resetting corrupt cache guard
 
 it("renders empty and single-account views without a phantom default", async (t) => {
   const panel = await open(t, []);
-  assert.match(panel.text(), /No accounts configured.*\n❯ Add account/);
-  assert.doesNotMatch(panel.text(), /default|Refresh/);
+  assert.match(panel.text(), /未配置账户。*\n❯ 添加账户/);
+  assert.doesNotMatch(panel.text(), /default|刷新/);
   await panel.store.write({ version: 1, accounts: { solo: makeOAuthCredential("solo") } });
   panel.key(enter); // cancel the name prompt and reload local accounts
   await until(() => panel.visible && panel.text().includes("solo"));

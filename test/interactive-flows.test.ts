@@ -72,13 +72,13 @@ async function accountFixture(options: {
 describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
   it("isolates same-name replacements, including credits, consumption and manual cooldown", async () => {
     const { harness, cache, requests } = await accountFixture({ login: async () => makeOAuthCredential("new") });
-    await rpc(harness, "work", "Refresh usage");
+    await rpc(harness, "work", "刷新额度");
     const oldKey = quotaKey(makeOAuthCredential("old"));
     await cache.recordConsumption(oldKey);
     harness.ctx.ui.input = async () => "work";
-    assert.match(await rpc(harness, "Add account", "work"), /No cached/);
+    assert.match(await rpc(harness, "添加账户", "work"), /暂无缓存额度/);
     assert.equal(harness.lastStatus(), "work");
-    await rpc(harness, "work", "Refresh usage");
+    await rpc(harness, "work", "刷新额度");
     assert.deepEqual(requests, ["usage:old", "usage:new"]);
     const snapshot = await cache.readAsync();
     assert.ok(snapshot.activity?.[oldKey]);
@@ -91,7 +91,7 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
   it("leaves the existing account intact when OAuth returns an unverifiable login", async () => {
     const { harness, store } = await accountFixture({ login: async () => makeOAuthCredential("new", { access: "opaque" }) });
     harness.ctx.ui.input = async () => "work";
-    await rpc(harness, "Add account");
+    await rpc(harness, "添加账户");
     assert.match(harness.notifications.at(-1)!.message, /valid account ID/);
     assert.equal((await store.readAsync()).accounts.work.accountId, "old");
     await harness.emit("session_shutdown");
@@ -104,11 +104,11 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     } });
     const { harness, store, replace } = fixture;
     harness.ctx.ui.confirm = async () => { await replace("backup", "another"); return true; };
-    assert.match(await rpc(harness, "backup", "Remove account"), /changed in another process/);
+    assert.match(await rpc(harness, "backup", "删除账户"), /changed in another process/);
     assert.equal((await store.readAsync()).accounts.backup.accountId, "another");
     harness.ctx.ui.confirm = async () => true;
     harness.ctx.ui.input = async () => "work";
-    await rpc(harness, "Add account");
+    await rpc(harness, "添加账户");
     assert.equal((await store.readAsync()).accounts.work.accountId, "concurrent");
     assert.match(harness.notifications.at(-1)!.message, /changed in another process/);
     await harness.emit("session_shutdown");
@@ -122,10 +122,10 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
         else await cache.recordFailure({ now: Date.now(), error: new CodexHttpError("429", { kind: "rate_limit" }) });
         return true;
       };
-      await rpc(harness, "work", "Refresh usage", "work", "Redeem reset credit");
-      if (change === "backoff") await rpc(harness, "work", "Redeem reset credit");
+      await rpc(harness, "work", "刷新额度", "work", "兑换重置");
+      if (change === "backoff") await rpc(harness, "work", "兑换重置");
       assert.deepEqual(requests, ["usage:old", "rate-limit-reset-credits:old"]);
-      assert.match(harness.notifications.at(-1)!.message, /changed in another process|Rate limited/);
+      assert.match(harness.notifications.at(-1)!.message, /changed in another process|触发限流/);
       await harness.emit("session_shutdown");
     }
   });
@@ -134,14 +134,14 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     for (const outcome of ["nothing_to_reset", "no_credit", "already_redeemed", "reset"]) {
       const { harness, requests, cache } = await accountFixture({ outcome });
       const interrupt = t.mock.method(cache, "interruptCapacity");
-      await rpc(harness, "work", "Refresh usage", "work", "Redeem reset credit");
+      await rpc(harness, "work", "刷新额度", "work", "兑换重置");
       assert.equal(interrupt.mock.callCount(), outcome === "reset" || outcome === "already_redeemed" ? 1 : 0);
       assert.equal(requests.filter((path) => path === "usage:old").length, outcome === "reset" ? 2 : 1);
       await harness.emit("session_shutdown");
     }
   });
 
-  it("rechecks inactive credentials after Refresh all's pause without refreshing OAuth", async () => {
+  it("rechecks inactive credentials after 全部刷新 pause without refreshing OAuth", async () => {
     for (const change of ["expiry", "replacement"]) {
       let now = Date.now();
       const fixture = await accountFixture({ now: () => now, delay: async (ms) => {
@@ -149,8 +149,8 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
         if (change === "replacement") await fixture.replace("backup", "replaced");
       } });
       if (change === "expiry") await fixture.replace("backup", "other", now + 3000);
-      const titles = await rpc(fixture.harness, "Refresh all");
-      assert.match(titles, /1 updated · 0 cached · 1 skipped/);
+      const titles = await rpc(fixture.harness, "全部刷新");
+      assert.match(titles, /已更新 1 · 缓存 0 · 跳过或失败 1/);
       assert.deepEqual(fixture.requests, ["usage:old"]);
       await fixture.harness.emit("session_shutdown");
     }
@@ -179,7 +179,7 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     assert.notEqual(harness.runtimeApiKeys.get(model.provider), "dummy-key");
     assert.equal(harness.lastStatus(), undefined);
     harness.ctx.ui.select = async (_, options) => {
-      assert.deepEqual(options, ["Add account"]);
+      assert.deepEqual(options, ["添加账户"]);
       return undefined;
     };
     await harness.commands.get("codex")!.handler("", harness.ctx);
@@ -231,7 +231,7 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     const { store, harness } = await accountFixture();
     const { work, backup } = (await store.readAsync()).accounts;
     assert.equal(harness.runtimeApiKeys.get(model.provider), work.access);
-    await rpc(harness, "backup", "Switch account");
+    await rpc(harness, "backup", "切换账户");
     assert.equal(harness.runtimeApiKeys.get(model.provider), backup.access);
     await harness.emit("session_shutdown");
 
@@ -249,24 +249,24 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     assert.equal(harnessEnv.runtimeApiKeys.get(model.provider), work.access);
 
     harnessEnv.ctx.ui.input = async () => "extra";
-    await rpc(harnessEnv, "Add account");
+    await rpc(harnessEnv, "添加账户");
 
     const afterLogin = await store.readAsync();
     assert.ok(afterLogin.accounts.extra, "extra account should be saved");
     assert.equal(harnessEnv.runtimeApiKeys.get(model.provider), work.access, "PI_ACCOUNT must stay in control");
 
     harnessEnv.ctx.ui.confirm = async () => false;
-    await rpc(harnessEnv, "extra", "Remove account");
+    await rpc(harnessEnv, "extra", "删除账户");
     assert.ok((await store.readAsync()).accounts.extra);
     harnessEnv.ctx.ui.confirm = async () => true;
-    await rpc(harnessEnv, "extra", "Remove account");
+    await rpc(harnessEnv, "extra", "删除账户");
     const afterRemove = await store.readAsync();
     assert.equal(afterRemove.accounts.extra, undefined);
     assert.equal(harnessEnv.runtimeApiKeys.get(model.provider), work.access);
     await harnessEnv.emit("session_shutdown");
   });
 
-  it("syncs active OAuth before Refresh all and never refreshes expired inactive accounts", async () => {
+  it("syncs active OAuth before 全部刷新 and never refreshes expired inactive accounts", async () => {
     const now = 500_000_000;
     const store = new AccountStore(new InMemoryAccountStorageBackend());
     const refreshedAccess = makeJwtAccessToken("acc-active", "fresh");
@@ -313,8 +313,8 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
       },
     }));
 
-    const titles = await rpc(harness, "Refresh all");
-    assert.match(titles, /1 updated · 0 cached · 1 skipped/);
+    const titles = await rpc(harness, "全部刷新");
+    assert.match(titles, /已更新 1 · 缓存 0 · 跳过或失败 1/);
     assert.ok(refreshedAccountIds.every((id) => id === "acc-active"), "NEVER refresh expired inactive account");
     assert.ok(refreshedAccountIds.length >= 2, "Active account must refresh before quota check");
     assert.equal(seenUsageHeaders.length, 1, "Only active1 hits network; expired inactive1 is NOT queried");
@@ -329,7 +329,7 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     });
     const { work } = (await store.readAsync()).accounts;
     assert.equal(harness.runtimeApiKeys.get(model.provider), work.access);
-    await rpc(harness, "work", "Refresh usage", "work", "Redeem reset credit");
+    await rpc(harness, "work", "刷新额度", "work", "兑换重置");
     const { backoff } = await cache.readAsync();
     assert.equal(backoff?.kind, "rate_limit");
     assert.equal(backoff?.until, now + 180_000);
@@ -360,22 +360,22 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     assert.deepEqual([...harness.commands.keys()], ["codex"]);
     await rpc(harness, "codex6");
     assert.equal(fetches, 0);
-    const first = await rpc(harness, "codex6", "Refresh usage", "codex6");
+    const first = await rpc(harness, "codex6", "刷新额度", "codex6");
     assert.equal(fetches, 1);
-    assert.match(first, /Account: codex6/);
-    assert.match(first, /5h limit:.*82% left/);
-    assert.match(first, /Usage limit resets:.*1 available/);
+    assert.match(first, /账户：codex6/);
+    assert.match(first, /5h 限额：.*剩余 82%/);
+    assert.match(first, /可用重置：.*1 次/);
 
     now += 10_000;
-    assert.match(await rpc(harness, "codex6", "Refresh usage"), /next refresh in 50s/);
+    assert.match(await rpc(harness, "codex6", "刷新额度"), /50s 后可刷新/);
     assert.equal(fetches, 1, "cooldown must not hit the network");
 
     await harness.commands.get("codex")!.handler("refresh", harness.ctx);
-    assert.match(harness.notifications.at(-1)!.message, /without arguments/);
+    assert.match(harness.notifications.at(-1)!.message, /不接受参数/);
     assert.equal(fetches, 1);
   });
 
-  it("Redeem reset credit retries a failed redemption with the SAME redeem_request_id after confirmation", async () => {
+  it("兑换重置 retries a failed redemption with the SAME redeem_request_id after confirmation", async () => {
     let now = 900_000_000;
     const store = new AccountStore(new InMemoryAccountStorageBackend());
     const codex6 = makeOAuthCredential("acc-redeem", { expires: now + 3_600_000 });
@@ -408,8 +408,8 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
       },
     });
     await harness.emit("session_start");
-    await rpc(harness, "codex6", "Refresh usage");
-    const redeem = () => rpc(harness, "codex6", "Redeem reset credit");
+    await rpc(harness, "codex6", "刷新额度");
+    const redeem = () => rpc(harness, "codex6", "兑换重置");
 
     confirmed = false;
     await redeem();
@@ -417,7 +417,7 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
 
     confirmed = true;
     await redeem(); // 500 -> error, id retained
-    assert.match(harness.notifications.at(-1)!.message, /Couldn't reset usage/);
+    assert.match(harness.notifications.at(-1)!.message, /重置失败：/);
     await redeem(); // still backing off
     assert.equal(consumeCalls, 1);
     now += 5 * 60_000;
@@ -425,7 +425,7 @@ describe("Interactive /codex and NativeOAuthLoginFlow invariants", () => {
     assert.equal(consumeCalls, 2);
     assert.equal(bodies[0]!.redeem_request_id, bodies[1]!.redeem_request_id);
     assert.equal(bodies[0]!.credit_id, "credit-1");
-    assert.ok(harness.notifications.some((n) => /Usage reset\./.test(n.message)));
+    assert.ok(harness.notifications.some((n) => /额度已重置。/.test(n.message)));
   });
 
   it("cancelling panel refresh on Esc during auth sync never triggers fail-closed", async () => {

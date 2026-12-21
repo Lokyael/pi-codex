@@ -415,7 +415,7 @@ describe("Usage cache and resets", () => {
     assert.deepEqual(results.map((r) => r.status), ["live", "cached", "expired", "error", "skipped"]);
     assert.match(results[2].message!, /Token expired/);
     assert.match(results[3].message!, /429/);
-    assert.match(results[4].message!, /Rate limited/);
+    assert.match(results[4].message!, /触发限流/);
     assert.equal(ACTIVE_CACHE_TTL_MS, 10 * 60_000);
     assert.equal(INACTIVE_CACHE_TTL_MS, 15 * 60_000);
   });

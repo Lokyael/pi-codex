@@ -172,7 +172,7 @@ it("blocks concurrent manual and check-all dispatch, then shares cooldown even a
   try {
     const concurrent = await b.manualRefresh(target);
     assert.equal(concurrent.status, "error");
-    assert.match(concurrent.message, /in progress/);
+    assert.match(concurrent.message, /正在进行/);
     const all = await b.checkAllAccounts([{
       accountKey: "other", label: "other", isActive: false, resolveAuth: async () => ({ status: "ready", auth }),
     }], signal);

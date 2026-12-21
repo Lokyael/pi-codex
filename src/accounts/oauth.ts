@@ -273,16 +273,16 @@ function notifyOAuthEvent(ctx: ExtensionCommandContext, providerName: string, ev
       break;
     case "auth_url":
       ctx.ui.notify(
-        [`Open this URL to login to ${providerName}:`, event.url, event.instructions].filter(Boolean).join("\n"),
+        [`打开此链接登录 ${providerName}：`, event.url, event.instructions].filter(Boolean).join("\n"),
         "info",
       );
       break;
     case "device_code":
       ctx.ui.notify(
         [
-          `Open this URL and enter the ${providerName} login code:`,
+          `打开此链接并输入 ${providerName} 登录验证码：`,
           event.verificationUri,
-          `Code: ${event.userCode}`,
+          `验证码：${event.userCode}`,
         ].join("\n"),
         "info",
       );

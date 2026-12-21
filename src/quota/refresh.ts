@@ -232,7 +232,7 @@ export class CodexUsageController {
           const backoff = isActiveBackoff(latest, this.now());
           circuitBrokenReason = backoff
             ? formatBackoffShort(backoff, this.now())
-            : "Stopped after rate limit (429/403).";
+            : "触发限流（429/403），已停止刷新。";
         }
         results.push({ status: "error", message: errorMessage(error) });
       }

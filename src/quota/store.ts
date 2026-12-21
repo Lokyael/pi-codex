@@ -24,7 +24,7 @@ export const SERVER_ERROR_BACKOFF_STEPS_MS = [5 * 60_000, 15 * 60_000, 30 * 60_0
 
 const RATE_LIMIT_ESCALATION_WINDOW_MS = 4 * 60 * 60_000;
 const SERVER_ERROR_ESCALATION_WINDOW_MS = 2 * 60 * 60_000;
-export const REFRESH_BUSY = "Another local usage refresh is in progress.";
+export const REFRESH_BUSY = "另有本地额度刷新正在进行。";
 
 export type GlobalBackoffState = {
   until: number;
@@ -291,12 +291,12 @@ export function canRunPassiveRefresh(
 
 export function formatBackoffShort(backoff: GlobalBackoffState, now = Date.now()): string {
   const remainingSec = Math.max(1, Math.ceil((backoff.until - now) / 1_000));
-  const label = backoff.kind === "rate_limit" ? "Rate limited" : "Backoff";
+  const label = backoff.kind === "rate_limit" ? "触发限流" : "退避中";
   if (remainingSec >= 60) {
     const mins = Math.ceil(remainingSec / 60);
-    return `${label} (${mins}m remaining)`;
+    return `${label}（剩余 ${mins}m）`;
   }
-  return `${label} (${remainingSec}s remaining)`;
+  return `${label}（剩余 ${remainingSec}s）`;
 }
 
 export function emptyCacheData(): CodexUsageCacheData {

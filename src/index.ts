@@ -44,7 +44,7 @@ import { DEFAULT_IQ_LEVEL, effectiveThinkingLevel, iqScorerVersion, ProbeAuthErr
 import type { PanelNoticeTone } from "./ui/panel.ts";
 import type { ProbeActionDependencies } from "./ui/probe-action.ts";
 
-const UNBOUND = "Select a Codex account with /codex.";
+const UNBOUND = "请通过 /codex 选择 Codex 账户。";
 
 type CodexExtensionDependencies = {
   store?: AccountStore;
@@ -102,7 +102,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
 
   const reserveAutomaticSeat = (owner: SessionSelectionOwner, key: string): boolean => {
     if (owner.occupancy.set(key, true)) return true;
-    owner.error = "Account in use or occupancy unavailable. Choose manually with /codex.";
+    owner.error = "账户正在使用或占用状态不可用，请通过 /codex 手动选择。";
     return false;
   };
 
@@ -129,7 +129,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
         if (!isOwnerCurrent(owner) || owner.sessionManager.getSessionId() !== owner.sessionId) return;
         const login = getOwnCredential(accounts, saved.account);
         if (!login || saved.key !== quotaKey(login)) {
-          owner.error = "Saved login changed or unavailable. Select it again with /codex.";
+          owner.error = "已保存的登录态已变更或不可用，请通过 /codex 重新选择。";
           return;
         }
         if (!reserveAutomaticSeat(owner, saved.key)) return;
@@ -153,7 +153,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       owner.requireFreeSeat = true;
     } catch {
       owner.occupancy.set();
-      owner.error = "Could not load or save the Codex selection. Choose an account with /codex.";
+      owner.error = "无法加载或保存 Codex 选择，请通过 /codex 选择账户。";
     }
   };
 
@@ -218,7 +218,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
 
   const persistSelection: PersistSelection = (owner, accountName, key) => {
     if (!isOwnerCurrent(owner) || hasEnvironmentSelection(owner)) return false;
-    if (accountName && !owner.context.isIdle()) throw new Error("Wait for the current run to finish before switching.");
+    if (accountName && !owner.context.isIdle()) throw new Error("请等待当前运行结束后再切换账户。");
     pi.appendEntry(ACCOUNT_SELECTION_ENTRY_TYPE, createAccountSelectionEntryData(owner.sessionId, accountName, key));
     if (!isOwnerCurrent(owner)) return false;
     owner.selectedAccount = accountName;
@@ -309,7 +309,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       owner.usageKey = owner.coordinator.getActiveVerifiedCredential(ctx)?.key;
       owner.expectedKey ??= owner.usageKey;
       if (!owner.occupancy.set(owner.usageKey) && owner.usageKey) {
-        ctx.ui.notify("Could not record this session's Codex occupancy.", "warning");
+        ctx.ui.notify("无法记录当前会话的 Codex 占用状态。", "warning");
       }
       owner.result = result;
       // Startup already paints before auth and once the effective model is known.
@@ -346,7 +346,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     const model = selectedModel(ctx);
     if (model) {
       if (model.provider !== CODEX_PROVIDER_ID || !owner.coordinator.isModelAvailable(model.id)) {
-        ctx.ui.notify("Choose an available OpenAI Codex model with /model.", "warning");
+        ctx.ui.notify("请通过 /model 选择可用的 OpenAI Codex 模型。", "warning");
       }
       return;
     }
@@ -359,9 +359,9 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       retryDelaysMs: dependencies.bindRetryDelaysMs,
     });
     if (bind.status === "failed" && current()) {
-      ctx.ui.notify(`Could not auto-select the default Codex model: ${bind.reason}. Pick one with /model.`, "warning");
+      ctx.ui.notify(`无法自动选择默认 Codex 模型：${bind.reason}。请通过 /model 手动选择。`, "warning");
     } else if (bind.status === "skipped" && current() && !selectedModel(ctx) && !owner.autoBindingModel) {
-      ctx.ui.notify("Choose an OpenAI Codex model with /model.", "info");
+      ctx.ui.notify("请通过 /model 选择 OpenAI Codex 模型。", "info");
     }
     return bind.status === "bound" ? bind.model : selectedModel(ctx);
   };
@@ -383,8 +383,8 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       } else if (result.status === "error" && (!hasEnvironmentSelection(owner) || ctx.model?.provider === CODEX_PROVIDER_ID)) {
         ctx.ui.notify(
           hasEnvironmentSelection(owner)
-            ? `${adapter.displayName} account selected by PI_ACCOUNT failed closed. Check that the account exists and its authentication is valid.`
-            : `${adapter.displayName} account "${result.accountName}" failed closed: ${result.message}`,
+            ? `PI_ACCOUNT 指定的 ${adapter.displayName} 账户认证失败，已阻止请求。`
+            : `${adapter.displayName} 账户 "${result.accountName}" 认证失败，已阻止请求：${result.message}`,
           "error",
         );
       }
@@ -395,7 +395,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     } catch (error) {
       if (!isOwnerCurrent(owner)) return;
       try {
-        ctx.ui.notify(`Codex startup activation failed: ${errorMessage(error)}`, "error");
+        ctx.ui.notify(`Codex 启动激活失败：${errorMessage(error)}`, "error");
       } catch {
         // Detached startup must stay handled if the UI disappears during replacement or reload.
       }
@@ -506,10 +506,10 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
   };
 
   pi.registerCommand("codex", {
-    description: "Codex accounts and remaining quota",
+    description: "Codex 账户与剩余额度",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
-      if (!ctx.hasUI) return ctx.ui.notify("/codex requires interactive UI (TUI or RPC mode).", "error");
-      if (args.trim()) return ctx.ui.notify("Use /codex without arguments.", "warning");
+      if (!ctx.hasUI) return ctx.ui.notify("/codex 需要交互式界面（TUI 或 RPC 模式）。", "error");
+      if (args.trim()) return ctx.ui.notify("/codex 不接受参数。", "warning");
       const owner = await ensureSessionOwner(ctx);
       if (!owner || !isOwnerCurrent(owner)) return;
       const { signal } = owner;
@@ -520,14 +520,14 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
         // Cancelling a panel operation must not cancel shared session authentication.
         const result = await waitForActivation(syncCodex(ctx, owner), request);
         if (!isCurrent() || request.aborted || !result) throw abortError();
-        if (result.status === "error") throw new Error(`Codex authentication failed: ${result.message}`);
+        if (result.status === "error") throw new Error(`Codex 认证失败：${result.message}`);
       };
       let selected: string | undefined;
       let notice: string | undefined;
       let noticeTone: PanelNoticeTone | undefined;
       while (isCurrent()) {
         const data = await store.readAsync(signal).catch((error) => {
-          if (isCurrent()) ctx.ui.notify(`Cannot load Codex accounts: ${errorMessage(error)}`, "error");
+          if (isCurrent()) ctx.ui.notify(`无法加载 Codex 账户：${errorMessage(error)}`, "error");
           return undefined;
         });
         if (!data || !isCurrent()) return;
@@ -546,7 +546,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
             return resolveActiveUsageAuth(ctx, owner, row.key);
           }
           row.expired = stored.expires <= now();
-          if (row.expired) throw new Error("Token expired — switch to this account to refresh.");
+          if (row.expired) throw new Error("令牌已过期，切换至该账户以续期。");
           return usageAuth(stored);
         });
         const refresh: typeof runRefresh = async (...params) => {
@@ -562,7 +562,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
           return meta ? routeScorerVersion(meta.builtAt) : "";
         };
         const fallbackNotice = owner.environmentError || owner.error ||
-          (selectedName && owner.result?.status === "error" ? "Authentication failed · fail-closed" : undefined);
+          (selectedName && owner.result?.status === "error" ? "认证失败 · 已阻止请求" : undefined);
         const choice = await pickCodexAction(ctx, {
           accounts, occupancy: owner.occupancy,
           pinned: hasEnvironmentSelection(owner), canReset: ctx.model?.provider === CODEX_PROVIDER_ID,
@@ -580,7 +580,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
           noticeTone: notice ? noticeTone : fallbackNotice ? "error" : undefined,
           selected, signal, cacheStore, now, refresh,
         }).catch((error) => {
-          if (isCurrent()) ctx.ui.notify(`Cannot open Codex panel: ${errorMessage(error)}`, "error");
+          if (isCurrent()) ctx.ui.notify(`无法打开 Codex 面板：${errorMessage(error)}`, "error");
           return undefined;
         });
         if (!choice || !isCurrent()) return;
@@ -596,22 +596,22 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
             if (!isCurrent()) return;
           }
           if (action === "switch") {
-            if (hasEnvironmentSelection(owner)) throw new Error("PI_ACCOUNT controls this session.");
+            if (hasEnvironmentSelection(owner)) throw new Error("当前会话由 PI_ACCOUNT 控制。");
             assertSameAccount(await readLogin(name, signal), key);
             if (!persistSelection(owner, name, key)) return;
             await syncAuth(signal);
-            if (owner.usageKey !== key) throw new Error("Account changed while switching. Check the active login.");
+            if (owner.usageKey !== key) throw new Error("切换期间账户已变更，请检查当前登录态。");
             await bindModel(ctx, owner);
             return;
           } else if (action === "add") {
-            const input = await ctx.ui.input("Name this Codex account:", "work", { signal });
+            const input = await ctx.ui.input("输入 Codex 账户名称：", "work", { signal });
             if (input !== undefined && isCurrent()) {
               const activated = await loginAccount(ctx, store, adapter, input, syncCodex, persistSelection, owner, isCurrent);
               if (activated && isCurrent()) await bindModel(ctx, owner);
               selected = undefined;
             }
           } else if (action === "remove") {
-            if (await ctx.ui.confirm("Remove account", `Remove Codex account "${name}"?`, { signal }) && isCurrent()) {
+            if (await ctx.ui.confirm("删除账户", `确认删除 Codex 账户 "${name}"？`, { signal }) && isCurrent()) {
               await removeAccount(ctx, store, name, key, syncCodex, persistSelection, owner, isCurrent);
             }
           } else if (action === "reset" && name === activeAccountName(owner)) {
@@ -644,7 +644,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
               const { runProbeMenu } = await import("./ui/probe-action.ts");
               if (!isCurrent()) return;
               if (!isProbeCurrent()) {
-                notice = "Probe cancelled: active account, model, or thinking level changed.";
+                notice = "探测已取消：当前账户、模型或推理档位已变更。";
                 noticeTone = "warning";
                 continue;
               }
@@ -665,7 +665,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
                     makeError: (message) => new ProbeAuthError(message),
                   });
                   if (!liveModel || liveModel.provider !== CODEX_PROVIDER_ID) {
-                    throw new ProbeAuthError("Codex account, model, or thinking level changed.");
+                    throw new ProbeAuthError("Codex 账户、模型或推理档位已变更。");
                   }
                   return {
                     apiKey: verified.access,
@@ -699,7 +699,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
           }
         } catch (error) {
           if (!isCurrent() || isAbortError(error)) return;
-          notice = (owner.result?.status === "error" ? "Fail-closed · " : "") + errorMessage(error);
+          notice = (owner.result?.status === "error" ? "已阻止请求 · " : "") + errorMessage(error);
           noticeTone = "error";
         }
       }
@@ -745,14 +745,14 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       return;
     }
     const message = selectionError
-      ? `Cannot summarize branch: ${selectionError}`
+      ? `无法生成分支摘要：${selectionError}`
       : !active
-        ? `Cannot summarize branch: ${UNBOUND}`
+        ? `无法生成分支摘要：${UNBOUND}`
         : owner.result?.status === "error"
           ? hasEnvironmentSelection(owner)
-            ? "Cannot summarize branch: Codex account selected by PI_ACCOUNT failed closed. Check /codex."
-            : `Cannot summarize branch: Codex account "${owner.result.accountName}" failed closed. Check /codex.`
-          : "Cannot summarize branch: Codex account is not active yet. Check /codex.";
+            ? "无法生成分支摘要：PI_ACCOUNT 指定的 Codex 账户认证失败，已阻止请求。请检查 /codex。"
+            : `无法生成分支摘要：Codex 账户 "${owner.result.accountName}" 认证失败，已阻止请求。请检查 /codex。`
+          : "无法生成分支摘要：Codex 账户尚未激活。请检查 /codex。";
     ctx.ui.notify(message, "warning");
     return { cancel: true };
   });
@@ -784,13 +784,13 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       }
       if (isOwnerCurrent(owner) && result.status === "error" && hasEnvironmentSelection(owner)) {
         ctx.ui.notify(
-          `${adapter.displayName} account selected by PI_ACCOUNT failed closed. Check that the account exists and its authentication is valid.`,
+          `PI_ACCOUNT 指定的 ${adapter.displayName} 账户认证失败，已阻止请求。`,
           "error",
         );
       }
     } else {
       await renderStatusFromCache(ctx, owner, event.model);
-      ctx.ui.notify("Only OpenAI Codex models are supported. Choose one with /model.", "warning");
+      ctx.ui.notify("仅支持 OpenAI Codex 模型，请通过 /model 选择。", "warning");
     }
   });
 
@@ -830,8 +830,8 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
         owner.abortTurn = true;
         ctx.ui.notify(
           hasEnvironmentSelection(owner)
-            ? `${adapter.displayName} model ${ctx.model.id} is not available to the account selected by PI_ACCOUNT.`
-            : `${adapter.displayName} model ${ctx.model.id} is not available to account "${result.accountName}".`,
+            ? `PI_ACCOUNT 指定的账户不可使用 ${adapter.displayName} 模型 ${ctx.model.id}。`
+            : `账户 "${result.accountName}" 不可使用 ${adapter.displayName} 模型 ${ctx.model.id}。`,
           "error",
         );
       }
@@ -859,7 +859,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     const owner = sessionOwners.get(manager);
     if (!owner || ctx.model?.provider !== CODEX_PROVIDER_ID) {
       ctx.abort();
-      ctx.ui.notify("This session requires a /codex account and an OpenAI Codex model (/model).", "error");
+      ctx.ui.notify("当前会话需要 /codex 账户和 OpenAI Codex 模型（/model）。", "error");
       return;
     }
     try {
@@ -881,7 +881,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     } catch {
       if (isOwnerCurrent(owner) && !ctx.signal?.aborted) {
         ctx.abort();
-        ctx.ui.notify("Codex request stopped: could not verify the model endpoint or active account.", "error");
+        ctx.ui.notify("已停止 Codex 请求：无法核验模型端点或当前账户。", "error");
       }
       return;
     }
@@ -978,7 +978,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       if (ctx.model?.provider === CODEX_PROVIDER_ID && (event.status === 403 || event.status === 429)) {
         cancelProbe(existing);
         ctx.abort();
-        ctx.ui.notify(`Codex HTTP ${event.status}: run stopped. Account unchanged.`, "warning");
+        ctx.ui.notify(`Codex HTTP ${event.status}：运行已停止，账户未变更。`, "warning");
       }
     } else if (isQuotaHeaderResponse(event.status, event.headers)) {
       observeQuota(ctx, { headers: event.headers });

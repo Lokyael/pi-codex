@@ -4,7 +4,7 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { runTask } from "@narumitw/pi-tui-kit";
 import {
   codexResetCount, consumeCodexResetCredit, formatCodexResetOutcome,
-  listCodexResetCredits, resetConfirmationLines, resetLabel, resetOptionExpiration,
+  listCodexResetCredits, resetConfirmationLines, resetOptionExpiration,
 } from "../quota/reset.ts";
 import {
   awaitWithDeadline, CodexHttpError, type CodexRequestAuth,
@@ -65,7 +65,7 @@ export async function redeemReset(ctx: ExtensionCommandContext, usage: CodexUsag
   };
   let consuming = false;
   try {
-    const loaded = await task("Checking usage limit resets…", async (signal) => {
+    const loaded = await task("正在查询可用重置…", async (signal) => {
       await checkBackoff(signal);
       await options.syncAuth(signal);
       const auth = await verify(signal);
@@ -77,19 +77,19 @@ export async function redeemReset(ctx: ExtensionCommandContext, usage: CodexUsag
     if (!loaded || !options.isCurrent()) return;
     const { auth, availability } = loaded;
     if (!availability.availableCount) {
-      ctx.ui.notify("No usage limit resets available.", "info");
+      ctx.ui.notify("暂无可用重置额度。", "info");
       return;
     }
     let index = 0;
     if (availability.options.length > 1) {
       const labels = availability.options.map((item, i) => `${i + 1}. ${item.title} — ${resetOptionExpiration(item)}`);
-      const picked = await ctx.ui.select(`${availability.availableCount} ${resetLabel(availability.availableCount)} available`,
+      const picked = await ctx.ui.select(`有 ${availability.availableCount} 次可用重置`,
         labels, { signal: options.signal });
       index = picked === undefined ? -1 : labels.indexOf(picked);
     }
     const chosen = availability.options[index];
     if (!chosen || !options.isCurrent()) return;
-    const confirmed = await ctx.ui.confirm(`Use a reset for ${account}?`, resetConfirmationLines(chosen).join("\n"),
+    const confirmed = await ctx.ui.confirm(`确认对 ${account} 使用一次重置？`, resetConfirmationLines(chosen).join("\n"),
       { signal: options.signal });
     if (!confirmed || !options.isCurrent()) return;
 
@@ -98,7 +98,7 @@ export async function redeemReset(ctx: ExtensionCommandContext, usage: CodexUsag
     const key = JSON.stringify([options.key, chosen.creditId]);
     const id = pending.get(key) ?? randomUUID();
     pending.set(key, id);
-    const result = await task("Resetting your usage…", async (signal) => {
+    const result = await task("正在重置额度…", async (signal) => {
       await checkBackoff(signal);
       const current = await verify(signal, auth);
       await checkBackoff(signal);
@@ -119,8 +119,8 @@ export async function redeemReset(ctx: ExtensionCommandContext, usage: CodexUsag
   } catch (error) {
     if (!isAbortError(error) && options.isCurrent()) {
       ctx.ui.notify(consuming
-        ? `Couldn't reset usage: ${errorMessage(error)}. Choose Redeem reset credit again to retry the same request.`
-        : `Reset unavailable: ${errorMessage(error)}`, "error");
+        ? `重置失败：${errorMessage(error)}。再选“兑换重置”可重试同一请求。`
+        : `重置不可用：${errorMessage(error)}`, "error");
     }
   }
 }

@@ -55,7 +55,7 @@ it("learns one cumulative sample per 5h cycle across paired GETs and confirmed m
   assert.equal(quota.capacity?.anchor, undefined);
   assert.equal(view(quota, now).effective?.remaining, 30);
   assert.match(status(quota, now)!, /5h 100% · 7d 5% .* · E≈30%$/);
-  assert.match(formatCodexUsageDetail("work", quota, now).join("\n"), /E: +≈30%\nK: +≈6.0×/);
+  assert.match(formatCodexUsageDetail("work", quota, now).join("\n"), /E： +≈30%\nK： +≈6.0×/);
   assert.equal(rankAccounts({ work: account, alias: account }, snapshot, model, now)[0].primary, 100);
   assert.deepEqual(await store.readAsync(), snapshot, "reading E must not write projections or samples");
   const other = await store.recordConsumption("other", idle.windows, now);

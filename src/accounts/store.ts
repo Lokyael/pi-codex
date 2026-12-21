@@ -40,11 +40,11 @@ export class AccountStore {
 
 export function parseAccountName(input: string): { ok: true; name: string } | { ok: false; error: string } {
   const name = input.trim();
-  if (!name) return { ok: false, error: "Account name is required." };
+  if (!name) return { ok: false, error: "请输入账户名称。" };
   if (!ACCOUNT_NAME_RE.test(name)) {
     return {
       ok: false,
-      error: "Account names must be 1-64 characters using letters, numbers, dot, underscore, or hyphen.",
+      error: "账户名须为 1–64 位字母、数字、._-。",
     };
   }
   return { ok: true, name };

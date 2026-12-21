@@ -25,12 +25,12 @@ export async function loginAccount(
   const previous = getOwnCredential(state.accounts, parsed.name);
   if (previous) {
     const confirmed = await ctx.ui.confirm(
-      "Replace account",
-      `${adapter.displayName} account "${parsed.name}" already exists. Replace it?`, { signal },
+      "替换账户",
+      `${adapter.displayName} 账户 "${parsed.name}" 已存在，确认替换？`, { signal },
     );
     if (!confirmed || !isCurrent()) return;
   }
-  ctx.ui.notify(`Starting ${adapter.displayName} login for "${parsed.name}".`, "info");
+  ctx.ui.notify(`正在启动 ${adapter.displayName} 登录："${parsed.name}"。`, "info");
   let credentialSaved = false;
   try {
     const credential = normalizeStoredCredential(await loginWithOAuthUI(ctx, adapter, signal), parsed.name);
@@ -56,7 +56,7 @@ export async function loginAccount(
     if (!isCurrent()) return;
     ctx.ui.notify(
       hasEnvironmentSelection(session)
-        ? `Saved ${adapter.displayName} account "${parsed.name}". PI_ACCOUNT still controls this process's selection.${result.status === "error" ? " Authentication failed closed; check the selected account." : ""}`
+        ? `已保存 ${adapter.displayName} 账户 "${parsed.name}"，PI_ACCOUNT 仍控制当前会话。${result.status === "error" ? "认证失败（已阻止请求），请检查所选账户。" : ""}`
         : formatActivationMessage(adapter, parsed.name, result),
       result.status === "error" ? "error" : "info",
     );
@@ -66,8 +66,8 @@ export async function loginAccount(
     const message = errorMessage(error);
     ctx.ui.notify(
       credentialSaved
-        ? `${adapter.displayName} account "${parsed.name}" was saved, but this session could not select it: ${message}`
-        : `${adapter.displayName} login failed: ${message}`,
+        ? `${adapter.displayName} 账户 "${parsed.name}" 已保存，但当前会话无法选中：${message}`
+        : `${adapter.displayName} 登录失败：${message}`,
       "error",
     );
   }
@@ -92,10 +92,10 @@ export async function removeAccount(
     return state;
   }, session.signal);
   if (!isCurrent()) return;
-  const removed = `Removed OpenAI Codex account "${name}".`;
+  const removed = `已删除 OpenAI Codex 账户 "${name}"。`;
   if (session.environmentAccount === name) {
     await syncCodex(ctx, session);
-    if (isCurrent()) ctx.ui.notify(`${removed} PI_ACCOUNT still selects this name.`, "warning");
+    if (isCurrent()) ctx.ui.notify(`${removed} PI_ACCOUNT 仍指向该名称。`, "warning");
     return;
   }
   const removedSelection = !hasEnvironmentSelection(session) && !session.error && session.selectedAccount === name;
@@ -107,7 +107,7 @@ export async function removeAccount(
       const result = await syncCodex(ctx, session);
       if (!isCurrent()) return;
       ctx.ui.notify(
-        `${removed} Could not clear the session selection: ${errorMessage(error)}${result.status === "error" ? ` (${result.message})` : ""}`,
+        `${removed} 无法清除会话选择：${errorMessage(error)}${result.status === "error" ? `（${result.message}）` : ""}`,
         "error",
       );
       return;
@@ -123,10 +123,10 @@ function formatActivationMessage(
   name: string,
   result: EnsureActiveProviderAuthResult,
 ): string {
-  const label = `Logged in ${adapter.displayName} account "${name}"`;
-  if (result.status === "inactive") return `${label} was superseded before activation.`;
+  const label = `已登录 ${adapter.displayName} 账户 "${name}"`;
+  if (result.status === "inactive") return `${label}，但在激活前已被取代。`;
   if (result.accountName !== "unknown" && result.accountName !== name) {
-    return `${label} was superseded by "${result.accountName}" before activation.`;
+    return `${label}，但在激活前已被 "${result.accountName}" 取代。`;
   }
-  return result.status === "error" ? `${label}, but authentication failed; requests will fail closed: ${result.message}` : `${label}.`;
+  return result.status === "error" ? `${label}，但认证失败，后续请求将被阻止：${result.message}` : `${label}。`;
 }
