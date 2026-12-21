@@ -1,6 +1,7 @@
 import { terminalText } from "../shared/values.ts";
 import { capacityView } from "../quota/capacity.ts";
 import { projectQuota, type AccountQuota, type ProjectedWindow } from "../quota/windows.ts";
+import { accountProbeBuckets, computeIqStats, computeRouteStats, type ProbeStoreData } from "../probes/store.ts";
 
 // Countdown text rounds up, hiding minutes when both days and hours are present.
 export function nextWindowPaint(w: ProjectedWindow | undefined, now: number): number {
@@ -78,4 +79,55 @@ export function formatCodexUsageDetail(name: string, entry: AccountQuota | undef
   if (windows.some((w) => w.groupId === "codex")) lines.push(`E:              ${effective?.percent ?? "—"}`);
   if (ratio) lines.push(`K:              ${ratio}`);
   return [...lines, ...usageFacts(entry, "full")];
+}
+
+export function probeVersionTag(bucketVersion: string, activeVersion: string | undefined): string {
+  if (activeVersion === undefined) return "";
+  if (activeVersion === "") return " [no data]";
+  return bucketVersion !== activeVersion ? " [old]" : "";
+}
+
+export function formatProbeInline(
+  data: ProbeStoreData | undefined,
+  accountKey: string,
+  modelId: string | undefined,
+  effectiveEffort: string | undefined,
+  activeRouteScorerVersion?: string,
+  activeIqScorerVersion?: string,
+): string[] {
+  if (!data || !modelId || !effectiveEffort) return [];
+  const buckets = accountProbeBuckets(data, accountKey, { modelId, effectiveEffort });
+  const parts: string[] = [];
+  const routeBuckets = buckets.filter((b) => b.kind === "route");
+  const route = (activeRouteScorerVersion ? routeBuckets.find((b) => b.scorerVersion === activeRouteScorerVersion) : undefined) ?? routeBuckets[0];
+  if (route) {
+    const stats = computeRouteStats(route);
+    if (stats.last) {
+      const hasPrediction = stats.last.status === "ok" && Boolean(stats.last.prediction);
+      const decided = hasPrediction && (stats.last.verdict === "match" || stats.last.verdict === "mismatch");
+      const prob = hasPrediction && stats.last.probability !== undefined && stats.last.probabilityStatus === "reference_calibrated"
+        ? ` ${(stats.last.probability * 100).toFixed(0)}%`
+        : "";
+      const label = hasPrediction ? (stats.last.predictionName || stats.last.prediction!) : undefined;
+      const ratio = decided && stats.validRuns > 0 ? ` (${stats.matchCount}/${stats.validRuns})` : "";
+      const stale = probeVersionTag(route.scorerVersion, activeRouteScorerVersion);
+      const head = label !== undefined ? `Route ${terminalText(stats.last.verdict)}: ${terminalText(label)}` : `Route ${terminalText(stats.last.verdict)}`;
+      parts.push(`${head}${prob}${ratio}${stale}`);
+    }
+  }
+  const iqBuckets = buckets.filter((b) => b.kind === "iq");
+  const iq = (activeIqScorerVersion ? iqBuckets.find((b) => b.scorerVersion === activeIqScorerVersion) : undefined) ?? iqBuckets[0];
+  if (iq) {
+    const stats = computeIqStats(iq);
+    if (stats.last) {
+      const hasScore = stats.last.status === "ok" && stats.last.score !== null;
+      const base = hasScore && stats.baselineScore !== undefined ? `/${stats.baselineScore}` : "";
+      const drift = stats.last.drift.length ? " !" : "";
+      const stale = probeVersionTag(iq.scorerVersion, activeIqScorerVersion);
+      const verdictTag = stats.last.status === "ok" && stats.last.verdict !== "trustworthy" ? ` (${terminalText(stats.last.verdict)})` : "";
+      const head = stats.last.status === "ok" ? (hasScore ? `${stats.last.score}` : "—") : terminalText(stats.last.verdict);
+      parts.push(`IQ ${head}${base}${verdictTag}${drift}${stale}`);
+    }
+  }
+  return parts;
 }

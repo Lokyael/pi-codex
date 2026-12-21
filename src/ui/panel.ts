@@ -2,29 +2,44 @@ import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-a
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { SessionOccupancy } from "../sessions/occupancy.ts";
 import { codexResetCount } from "../quota/reset.ts";
-import { errorMessage } from "../quota/client.ts";
+import { errorMessage, terminalText } from "../shared/values.ts";
 import { baseWindows, projectQuota, type ProjectedWindow } from "../quota/windows.ts";
 import { type CodexUsageCacheData, emptyCacheData, type UsageCacheStore } from "../quota/store.ts";
-import { terminalText } from "../shared/values.ts";
-import { formatCapacity, formatCodexUsageDetail, formatQuotaWindow, nextWindowPaint, quotaLabel, usageFacts } from "./format.ts";
+import { emptyProbeStoreData, type ProbeStore, type ProbeStoreData } from "../probes/store.ts";
+import { formatCapacity, formatCodexUsageDetail, formatProbeInline, formatQuotaWindow, nextWindowPaint, quotaLabel, usageFacts } from "./format.ts";
 
 // No credentials or scheduling decisions enter the view.
-export type PanelAccount = { name: string; key: string; active: boolean; sessions?: number; expired: boolean; issue?: string };
-type Choice = { action: "switch" | "refresh" | "all" | "add" | "reset" | "remove"; name: string };
+export type PanelAccount = { name: string; key: string; active: boolean; sessions?: number; expired: boolean; issue?: string; issueTone?: PanelNoticeTone };
+type Choice = { action: "switch" | "refresh" | "all" | "add" | "reset" | "probe" | "remove"; name: string };
 type Option = [Choice["action"], string];
-type AccountOption = { action: Choice["action"]; label: string; key: "enter" | "r" | "u" | "d"; hint: string };
+type AccountOption = { action: Choice["action"]; label: string; key: "enter" | "r" | "u" | "p" | "d"; hint: string };
+export type PanelNoticeTone = "info" | "warning" | "error";
+export type PanelRefreshResult = string | { message: string; tone?: PanelNoticeTone };
+export type PanelProbeOptions = {
+  enabled?: boolean;
+  store: ProbeStore;
+  modelId?: string;
+  effectiveEffort?: string;
+  routeScorerVersion?: string;
+  iqScorerVersion?: string;
+  unavailable?: boolean;
+  readRouteScorerVersion?: () => string;
+  watchDubias?: (onChange: () => void) => (() => void) | undefined;
+};
 export type PanelOptions = {
   accounts: PanelAccount[];
   occupancy: SessionOccupancy;
   pinned: boolean;
   canReset: boolean;
+  probe?: PanelProbeOptions;
   cacheUnavailable?: boolean;
   selected?: string;
   notice?: string;
+  noticeTone?: PanelNoticeTone;
   signal: AbortSignal;
   cacheStore: UsageCacheStore;
   now(): number;
-  refresh(name: string | undefined, signal: AbortSignal, progress: (name: string) => void): Promise<string>;
+  refresh(name: string | undefined, signal: AbortSignal, progress: (name: string) => void): Promise<PanelRefreshResult>;
 };
 
 export function panelAccounts(
@@ -54,6 +69,9 @@ function actions(row: PanelAccount, opts: PanelOptions, cache: CodexUsageCacheDa
     if (row.active && opts.canReset && quota && codexResetCount(quota)) {
       items.push({ action: "reset", label: "Redeem reset credit", key: "u", hint: "U Use reset" });
     }
+  }
+  if (row.active && opts.probe?.enabled) {
+    items.push({ action: "probe", label: "Probe model", key: "p", hint: "P Probe" });
   }
   if (!(row.active && opts.pinned)) items.push({ action: "remove", label: "Remove account", key: "d", hint: "D Remove" });
   return items;
@@ -89,15 +107,21 @@ function pack(fields: string[], separator: string, width: number): string[] {
 }
 
 // RPC has no custom components or row shortcuts. Keep its native action selector.
-async function pickRpc(ctx: ExtensionCommandContext, opts: PanelOptions, cache: CodexUsageCacheData): Promise<Choice | undefined> {
+async function pickRpc(
+  ctx: ExtensionCommandContext,
+  opts: PanelOptions,
+  cache: CodexUsageCacheData,
+  probes: ProbeStoreData | undefined,
+  routeScorerVersion: string | undefined,
+): Promise<Choice | undefined> {
   const { accounts, signal } = opts;
-  const title = [opts.pinned ? "Codex · PI_ACCOUNT" : "Codex", opts.notice, opts.cacheUnavailable && "Quota cache unavailable"].filter(Boolean).join("\n");
+  const title = [opts.pinned ? "Codex · PI_ACCOUNT" : "Codex", opts.notice && terminalText(opts.notice), opts.cacheUnavailable && "Quota cache unavailable", opts.probe?.unavailable && "Probe history unavailable"].filter(Boolean).join("\n");
   const extra = commands(opts);
   while (!signal.aborted) {
     const now = opts.now();
     const labels = accounts.map((row) => {
       const [primary, weekly, effective] = summary(row, cache, now);
-      return `${row.active ? "● " : ""}${row.name} · 5h ${primary} · 7d ${weekly} · E${effective} · Sessions: ${row.sessions ?? "?"}`;
+      return `${row.active ? "● " : ""}${terminalText(row.name)} · 5h ${primary} · 7d ${weekly} · E${effective} · Sessions: ${row.sessions ?? "?"}`;
     });
     const picked = await ctx.ui.select(title, [...labels, ...extra.map(([, label]) => label)], { signal });
     if (!picked || signal.aborted) return;
@@ -106,7 +130,9 @@ async function pickRpc(ctx: ExtensionCommandContext, opts: PanelOptions, cache: 
     const row = accounts[labels.indexOf(picked)];
     if (!row) return;
     const items = actions(row, opts, cache);
-    const description = formatCodexUsageDetail(row.name, cache.accounts[row.key], opts.now()).join("\n");
+    const probeLines = formatProbeInline(probes, row.key, opts.probe?.modelId, opts.probe?.effectiveEffort, routeScorerVersion, opts.probe?.iqScorerVersion);
+    const detail = formatCodexUsageDetail(row.name, cache.accounts[row.key], opts.now());
+    const description = probeLines.length ? [...detail, "", probeLines.join(" · ")].join("\n") : detail.join("\n");
     if (!items.length) { ctx.ui.notify(description, "info"); continue; }
     const selected = await ctx.ui.select(description, items.map((item) => item.label), { signal });
     const choice = items.find((item) => item.label === selected);
@@ -116,37 +142,76 @@ async function pickRpc(ctx: ExtensionCommandContext, opts: PanelOptions, cache: 
 
 export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelOptions): Promise<Choice | undefined> {
   const { accounts, signal, cacheStore } = opts;
+  let cacheUnavailable = opts.cacheUnavailable;
   let cache = await cacheStore.readForStatus(signal).catch(() => {
-    opts = { ...opts, cacheUnavailable: true };
+    cacheUnavailable = true;
     return emptyCacheData();
   });
+  let probeUnavailable = opts.probe?.unavailable;
+  let routeScorerVersion = opts.probe?.readRouteScorerVersion?.() ?? opts.probe?.routeScorerVersion;
+  let probes: ProbeStoreData | undefined = opts.probe?.store
+    ? await opts.probe.store.readForDisplay(signal).catch(() => {
+        probeUnavailable = true;
+        return undefined;
+      })
+    : emptyProbeStoreData();
   if (signal.aborted) return;
-  if (ctx.mode !== "tui") return pickRpc(ctx, opts, cache);
+  const currentOpts = (): PanelOptions => ({
+    ...opts,
+    cacheUnavailable,
+    probe: opts.probe ? { ...opts.probe, unavailable: probeUnavailable, routeScorerVersion } : undefined,
+  });
+  if (ctx.mode !== "tui") return pickRpc(ctx, currentOpts(), cache, probes, routeScorerVersion);
   return ctx.ui.custom<Choice | undefined>((tui, theme, keys, done) => {
     let index = Math.max(0, accounts.findIndex((a) => opts.selected ? a.name === opts.selected : a.active));
     let detailPage = 0;
     let notice = opts.notice;
+    let noticeTone: PanelNoticeTone = opts.noticeTone ?? "warning";
     let task: AbortController | undefined;
     let syncing: string | undefined;
     let disposed = false;
-    let revision = 0;
+    let cacheRevision = 0;
+    let probeRevision = 0;
+    const viewOpts = currentOpts;
     const repaint = () => { if (!disposed) tui.requestRender(); };
-    const reload = async () => {
-      const seq = ++revision;
+    const reloadCache = async () => {
+      const seq = ++cacheRevision;
       try {
         const latest = await cacheStore.readForStatus(signal);
-        if (seq !== revision || disposed) return;
+        if (seq !== cacheRevision || disposed) return;
         cache = latest;
-        opts.cacheUnavailable = false;
+        cacheUnavailable = false;
       } catch {
-        if (seq !== revision || disposed) return;
-        opts.cacheUnavailable = true;
+        if (seq !== cacheRevision || disposed) return;
+        cacheUnavailable = true;
         cache = emptyCacheData();
         index = Math.min(index, accounts.length);
       }
       repaint();
     };
-    const unwatch = cacheStore.watchWrites(() => void reload());
+    const reloadProbes = async () => {
+      if (!opts.probe?.store) return;
+      const seq = ++probeRevision;
+      if (opts.probe.readRouteScorerVersion) routeScorerVersion = opts.probe.readRouteScorerVersion();
+      try {
+        const latestProbes = await opts.probe.store.readForDisplay(signal);
+        if (seq !== probeRevision || disposed) return;
+        probes = latestProbes;
+        probeUnavailable = false;
+      } catch {
+        if (seq !== probeRevision || disposed) return;
+        probeUnavailable = true;
+        probes = undefined;
+      }
+      repaint();
+    };
+    const unwatch = cacheStore.watchWrites(() => void reloadCache());
+    const unwatchProbes = opts.probe?.store.watchWrites(() => void reloadProbes());
+    const unwatchDubias = opts.probe?.watchDubias?.(() => {
+      if (disposed || !opts.probe?.readRouteScorerVersion) return;
+      routeScorerVersion = opts.probe.readRouteScorerVersion();
+      repaint();
+    });
     const stopOccupancy = opts.occupancy.watch(() => {
       if (disposed) return;
       const counts = opts.occupancy.counts();
@@ -175,15 +240,29 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
       task = controller;
       syncing = name;
       notice = undefined;
+      noticeTone = "warning";
       repaint();
       try {
-        notice = await opts.refresh(name, AbortSignal.any([signal, controller.signal]), (key) => { syncing = key; repaint(); });
+        const outcome = await opts.refresh(name, AbortSignal.any([signal, controller.signal]), (key) => { syncing = key; repaint(); });
+        if (typeof outcome === "string") {
+          notice = outcome;
+          noticeTone = "warning";
+        } else {
+          notice = outcome.message;
+          noticeTone = outcome.tone ?? "warning";
+        }
       } catch (error) {
-        notice = controller.signal.aborted ? "Cancelled" : errorMessage(error);
+        if (controller.signal.aborted) {
+          notice = "Cancelled";
+          noticeTone = "warning";
+        } else {
+          notice = errorMessage(error);
+          noticeTone = "error";
+        }
       } finally {
         task = undefined;
         syncing = undefined;
-        if (!disposed) await reload();
+        if (!disposed) await reloadCache();
       }
     };
     const accent = (s: string) => theme.fg("accent", s);
@@ -193,14 +272,16 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
       const entry = cache.accounts[row.key];
       const windows = projectQuota(entry, now);
       const { ratio, effective } = formatCapacity(entry, windows, now);
-      const fields = opts.cacheUnavailable ? [] : usageFacts(entry, "inline");
+      const fields = cacheUnavailable ? [] : usageFacts(entry, "inline");
       if (ratio) fields.splice(entry?.notes?.length ?? 0, 0, `K${ratio}`);
+      const probeLines = formatProbeInline(probes, row.key, opts.probe?.modelId, opts.probe?.effectiveEffort, routeScorerVersion, opts.probe?.iqScorerVersion);
       if (!showEffective) fields.unshift(`E${percentCell(effective, theme)}`);
       if (!showSessions) fields.unshift(dim(`Sessions: ${row.sessions ?? "?"}`));
       const displayed = baseWindows(windows);
       const other = windows.filter((w) => !displayed.includes(w));
-      if (fields.length || other.length || visibleWidth(row.name) > nameWidth) fields.unshift(accent(row.name));
+      if (fields.length || probeLines.length || other.length || visibleWidth(row.name) > nameWidth) fields.unshift(accent(row.name));
       const lines = pack(fields, " · ", width);
+      if (probeLines.length) lines.push(...pack(probeLines, " · ", width));
       for (const w of other) lines.push(`${quotaLabel(w)} ${quotaCell(w, now, theme)}`);
       return lines.flatMap((line) => wrapTextWithAnsi(line, width));
     };
@@ -210,6 +291,8 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
         disposed = true;
         clearTimeout(clock);
         unwatch?.();
+        unwatchProbes?.();
+        unwatchDubias?.();
         stopOccupancy?.();
         signal.removeEventListener("abort", close);
         task?.abort();
@@ -223,10 +306,11 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
           if (task) task.abort();
           else close();
         } else if (move) {
-          const count = accounts.length + commands(opts).length;
+          const count = accounts.length + commands(viewOpts()).length;
           index = (index + move + count) % count;
           detailPage = 0;
           notice = undefined;
+          noticeTone = "warning";
         } else if (keys.matches(data, "tui.select.pageUp")) detailPage = Math.max(0, detailPage - 1);
         else if (keys.matches(data, "tui.select.pageDown")) detailPage++;
         else {
@@ -235,7 +319,7 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
             if (enter) return key === "enter";
             return key !== "enter" && (matchesKey(data, key) || matchesKey(data, `shift+${key}`));
           };
-          const action = row ? actions(row, opts, cache).find(matches)?.action : enter && commands(opts)[index - accounts.length][0];
+          const action = row ? actions(row, viewOpts(), cache).find(matches)?.action : enter && commands(viewOpts())[index - accounts.length][0];
           if (!action) return;
           if (action === "refresh" || action === "all") void refresh(row?.name);
           else done({ action, name: row?.name ?? "" });
@@ -251,16 +335,26 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
         const showEffective = stacked || width >= 51;
         const showSessions = width >= 61;
         const nameWidth = stacked ? Math.max(1, width - 4) : Math.min(26, width - 35 - (showEffective ? 8 : 0) - (showSessions ? 10 : 0));
-        const extra = commands(opts);
-        const hints = row ? actions(row, opts, cache).map((item) => item.hint) : ["Enter Select"];
+        const extra = commands(viewOpts());
+        const hints = row ? actions(row, viewOpts(), cache).map((item) => item.hint) : ["Enter Select"];
         const footer = pack(task ? [`Syncing ${syncing ?? "accounts"}`, "Esc Cancel"] : [...hints, "Esc Close"], "   ", width).map(dim);
-        const warnings = [
-          row?.issue, row?.expired && !row.active && (opts.pinned ? "Token expired" : "Token expired · switch to renew"),
-          opts.cacheUnavailable && "Quota cache unavailable", notice,
-        ].flatMap((s) => s ? [theme.fg("warning", terminalText(s))] : []);
+        const statusLines: string[] = [];
+        if (row?.issue) {
+          const tone = row.issueTone === "error" ? "error" : "warning";
+          statusLines.push(...wrapTextWithAnsi(theme.fg(tone, terminalText(row.issue)), width));
+        }
+        statusLines.push(...[
+          row?.expired && !row.active && (opts.pinned ? "Token expired" : "Token expired · switch to renew"),
+          cacheUnavailable && "Quota cache unavailable", probeUnavailable && "Probe history unavailable",
+        ].flatMap((s) => s ? wrapTextWithAnsi(theme.fg("warning", terminalText(s)), width) : []));
+        if (notice) {
+          const safeNotice = terminalText(notice);
+          const styled = noticeTone === "error" ? theme.fg("error", safeNotice) : noticeTone === "info" ? safeNotice : theme.fg("warning", safeNotice);
+          statusLines.push(...wrapTextWithAnsi(styled, width));
+        }
         let details = row ? preview(row, width, nameWidth, showSessions, showEffective, now) : [];
         const rowHeight = stacked ? 4 : 1;
-        const available = height - (stacked ? 1 : 2) - extra.length - warnings.length - footer.length;
+        const available = height - (stacked ? 1 : 2) - extra.length - statusLines.length - footer.length;
         // Leave room for neighboring accounts even with many model-specific limits.
         const reserve = Math.min(3, accounts.length) * rowHeight;
         const pageSize = Math.max(1, available - reserve - 1);
@@ -291,7 +385,7 @@ export async function pickCodexAction(ctx: ExtensionCommandContext, opts: PanelO
         }
         extra.forEach(([, label], i) => lines.push(option(label, index === accounts.length + i)));
         if (details.length && rows.length * rowHeight + details.length < available) lines.push("");
-        return [...lines, ...details, ...warnings, ...footer].map((line) => truncateToWidth(line, width));
+        return [...lines, ...details, ...statusLines, ...footer].map((line) => truncateToWidth(line, width));
       },
     };
   }, { blocked: { kind: "question", message: "Codex accounts" } });

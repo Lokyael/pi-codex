@@ -22,6 +22,8 @@ Node.js ≥22.19，Pi 1.10+（1.x），入口 `src/index.ts`。独立 Pi 目录�
 - `pi-codex.json`：OAuth 登录，替换和删除前在锁内复核身份。
 - `pi-codex-runtime.json`：实例 UUID、PID、身份摘要。仅回收死进程，不可读不算空闲。
 - `pi-codex-quota.json`：按身份保存窗口、消费、租约和共享限制。读写同校验，损坏时禁用查询和兑换，不重置预算。可选 `capacity` 统计独立校验，无效时只丢弃该项。
+- `pi-codex-probes.json`：按 `(accountKey, modelId, effectiveEffort, kind, scorerVersion)` 分桶保存手动探测摘要（每桶最多 20 条滚动历史、最多 100 桶，IQ 分桶额外独立保存不可变 `baseline`）。独立于额度缓存，损坏时面板明确提示并在运行前告警，不影响额度或选号。
+- `pi-codex-dubias/`：可选的 Dubias 参考数据目录（非符号链接目录、`0700`/`0600`）。仅在用户手动确认后从 HTTPS 源下载（`lm.ikale.io` 优先），要求显式 `expectedSha256`（首次下载与损坏修复钉死 `PINNED_DUBIAS_DATA.sha256`；手动更新先拉取 manifest 并在确认框展示完整 64 位 SHA-256，与本地摘要相同则提示已最新，确认后作为 `expectedSha256` 传入），限总压缩体积、异步 `zstdDecompress`、加跨进程锁（含 `onCompromised` 保护，复用 `src/shared/storage.ts` 与 `src/shared/http.ts` 的锁/目录监听/私有读写/有界读取辅助函数）并在暂存目录经 `lmfpd-sdk` 的 `loadDetector`（含 `supportsSharedDetector` 对 `built_at`、`models[].id` 与 `response_count` 的校验）验证后再执行带回滚的双步备份/替换；面板展示和打开探测子菜单仅做无写副作用的轻量元数据读取 `readLocalDubiasMeta`（不 `fchmodSync`，`readLocalDubiasData` 同样只读验哈希），面板打开期间通过目录监听刷新 `[no data]`/`[old]` 标记，实际加载探测前经 `readVerifiedDubiasBytesAsync` 在 `${dir}.tx` 锁内校验全量哈希（目标与锁均不存在时不建父目录或锁文件；存在时按需收敛权限）并写入一次性临时快照（复用注入时钟清理超过 1 小时的孤儿快照目录）以消除 TOCTOU。无后台自动下载。
 
 ## 额度
 
@@ -43,3 +45,11 @@ Node.js ≥22.19，Pi 1.10+（1.x），入口 `src/index.ts`。独立 Pi 目录�
 - `K = Σ5h 消耗 / Σ7d 消耗`。至少 3 个有效周期，累计消耗分别达到 150、15 个百分点。每窗口消耗容许 1 个百分点量化误差，按总量和各周期偏差检查稳定性，误差指标超过 15% 不显示。这是经验阈值，不是官方容量或统计置信区间。
 - `E = min(5h 余量, 7d 余量 × K)`，单位为完整 5h 容量的百分比。任一窗口明确耗尽即为 0；否则需可信 K、同期余量和明确的限制窗口。周折算余量再计入 1 个百分点的周余量误差，区间触及零或与 5h 重叠、误差过大时不报数。E 不持久化，独立模型额度不套用基础倍率。状态栏只追加周额度限制的 E。
 - 不新增请求、计时器或配置，不影响分配、刷新、预算或重置判断。
+
+## 模型探测（仅手动）
+
+- 入口仅在 `/codex` 当前活跃已核验账户（无 `error`/`environmentError` 且当前模型可用）操作列表（`P Probe` / `Probe model`，TUI 与 RPC 共用），不新增斜杠命令、别名或子命令，也不轮询或自动启动。
+- 先按任务信号等待空闲再弹出确认（展示账户、模型、有效推理档位与预计请求数）；确认后复核 `ctx.isIdle()`，并在确认后和每次请求前复用统一核验逻辑复核 `isCurrent`、选择代次、`accountKey`、`model.id`、`model.baseUrl`、有效推理档位、官方 `https://chatgpt.com` 端点与运行时凭据。切号、切模型、切换思考档位（`thinking_level_select`）、输入、开始新回合、普通回合触发 403/429 或关闭会话时立即中止在途探测。
+- 通过 Pi 内置 `ctx.modelRegistry.streamSimple` 固定 `transport: "sse"`、`maxRetries: 0` 发起独立无历史、无工具请求（单次默认超时 180 秒，超时记为 `error`/`timeout` 而非 `cancelled` 并立即停止后续请求；路由探测不传冗余 `systemPrompt`，`maxTokens: 4096`；IQ 探测 `maxTokens: 16384`；不写 `sessionManager`，不注入 `service_tier` 或自定义 User-Agent）。不做 `input_audio` WAV 探针。
+- 路由指纹使用 `lmfpd-sdk@0.4.0`（MIT，`Copyright (c) 2026 xqy2006`，零运行时依赖），按 SDK 的 `minimumNumbers` 计有效样本、要求校准概率 `>= 0.6` 才判 `match`/`mismatch`，将 `inconclusive` 与校准运行分离统计，并留存 `sequence` 与精简 `diagnostics`（展示名与模型 ID 按存储上限截断）。本地缺失或无法读取 Dubias 参考库时，面板内联摘要和 `Probe history` 均对既有 Route 结果标记 `[no data]`（版本不一致标记 `[old]`）。IQ 探针移植 `HoneyMeta/ccfingerprint` v2.11 `src/iq.js` 核心（MIT，`quick` 档 12 题），按有效推理档位（`off`/`none`/`unset` 跳过推理 token 惩罚、高正确率不因 Pi 将缺失映射为 `0` 而误判 `untrustworthy`）同时对比不可变 `baseline` 与上一有效记录计算漂移。
+- 每次正向消费（含切号/切模型前已派发的请求，记账不绑定 `owner.signal` 以免会话关闭时丢账）复用 `src/quota/windows.ts` 的 `hasCodexConsumption`、`isQuotaHeaderResponse` 与 `observeCodexQuota` 按常规计入 `pi-codex-quota.json`，不触发额外额度 GET；模型 HTTP 403/429 立即停止剩余请求且不写额度退避（`full` 模式下 Route 返回任意非 `ok` 状态均跳过 IQ 以节省额度，等级 `tone` 按 `error > warning > info` 合并）。完成结果（含 `route`、`iq` 或 `full` 部分/全部已落盘后取消）均按语义 `tone` 着色显示在面板 `notice` 中（失败、`environmentError`、`fail-closed` 与刷新错误/异常统一为 `error`），不再重复弹出相同通知；`route`/`full` 触发下载时在操作时重读元数据以准确区分损坏修复与首次下载，并在后续完成/取消/中止退出路径中保留下载或修复结果；取消返回 `cancelled` 且不算认证失败，过期代次不落盘。`pi-codex-probes.json` 仅存脱敏统计摘要，不存密钥、原始响应头、事件或模型原文；UI 输出统一经 `terminalText()` 转义。

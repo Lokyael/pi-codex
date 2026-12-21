@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
-import { abortError, raceWithSignal } from "../shared/async.ts";
-import { asNumber, asObject, nonnegativeInteger, terminalText } from "../shared/values.ts";
+import { abortError, createTimeoutScope, raceWithSignal } from "../shared/async.ts";
+import { findHeader, readBoundedResponseBytes } from "../shared/http.ts";
+import { asNumber, asObject, errorMessage, nonnegativeInteger, sanitizeDisplayText } from "../shared/values.ts";
 import type { QuotaWindow, UsageReport } from "./windows.ts";
 
 export const CODEX_ORIGIN = "https://chatgpt.com";
@@ -104,14 +105,7 @@ export async function fetchCodexJson(
   }
   if (signal.aborted) throw abortError();
   const fetchFn = request.fetchFn ?? fetch;
-  const controller = new AbortController();
-  let timedOut = false;
-  const abortFromCaller = () => controller.abort();
-  signal.addEventListener("abort", abortFromCaller, { once: true });
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
+  const scope = createTimeoutScope(signal, timeoutMs);
 
   try {
     // Keep HTTP fingerprint clean: only chatgpt.com same-origin headers, never add custom User-Agent.
@@ -120,7 +114,7 @@ export async function fetchCodexJson(
       if (key.toLowerCase() === "user-agent") continue;
       headers[key] = value;
     }
-    if (request.body && !hasHeader(headers, "Content-Type")) {
+    if (request.body && findHeader(headers, "Content-Type") === undefined) {
       headers["Content-Type"] = "application/json";
     }
 
@@ -131,10 +125,10 @@ export async function fetchCodexJson(
         headers,
         ...(request.body ? { body: JSON.stringify(request.body) } : {}),
         redirect: "error",
-        signal: controller.signal,
+        signal: scope.signal,
       });
     } catch (error) {
-      controller.signal.throwIfAborted();
+      scope.signal.throwIfAborted();
       throw new CodexHttpError(errorMessage(error, auth.secrets), { kind: "network" });
     }
 
@@ -156,10 +150,10 @@ export async function fetchCodexJson(
       response.ok ? MAX_SUCCESS_BODY_BYTES : MAX_ERROR_BODY_BYTES,
       !response.ok,
       description,
-      controller.signal,
+      scope.signal,
     );
 
-    controller.signal.throwIfAborted();
+    scope.signal.throwIfAborted();
 
     if (!response.ok) {
       const detail = errorMessage(`${response.statusText}: ${text}`, auth.secrets);
@@ -180,7 +174,7 @@ export async function fetchCodexJson(
     return payload;
   } catch (error) {
     if (error instanceof CodexHttpError) throw error;
-    if (timedOut) {
+    if (scope.timedOut()) {
       throw new CodexHttpError(`Timed out after ${Math.round(timeoutMs / 1000)}s while querying ${description}.`, {
         kind: "timeout",
       });
@@ -188,38 +182,8 @@ export async function fetchCodexJson(
     if (signal.aborted) throw abortError();
     throw error;
   } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener("abort", abortFromCaller);
+    scope.dispose();
   }
-}
-
-/** Only copy numeric quota fields from the model response, never raw events or headers. */
-export function quotaFromCodexResponse(
-  source: { event: unknown } | { headers: Record<string, string> },
-  capturedAt: number,
-): QuotaWindow[] | undefined {
-  const event = "event" in source ? asObject(source.event) : undefined;
-  if ("event" in source && (event?.type !== "codex.rate_limits" || (event.limit_id && event.limit_id !== "codex"))) return;
-  const limits = asObject(event?.rate_limits);
-  const window = (position: "primary" | "secondary"): QuotaWindow | undefined => {
-    const data = asObject(limits?.[position]);
-    const field = (name: string) => "headers" in source
-      ? source.headers[`x-codex-${position}-${name.replaceAll("_", "-")}`]
-      : data?.[name];
-    const used = asNumber(field("used_percent"));
-    const minutes = asNumber(field("window_minutes"));
-    const reset = asNumber(field("reset_at"));
-    if (used === undefined || used < 0 || used > 100 || minutes === undefined || minutes <= 0 ||
-        reset === undefined || !Number.isSafeInteger(reset) || reset * 1000 <= capturedAt) return;
-    return {
-      id: `codex:${position}`, groupId: "codex", groupLabel: "Codex", measuredAt: capturedAt,
-      remaining: 100 - used, windowMinutes: Math.ceil(minutes), resetsAt: reset * 1000,
-    };
-  };
-  const primary = window("primary");
-  if (!primary) return;
-  const secondary = window("secondary");
-  return secondary ? [primary, secondary] : [primary];
 }
 
 export function normalizeCodexBackendPayload(payload: CodexBackendPayload, capturedAt: number): UsageReport {
@@ -347,22 +311,6 @@ export function parseRetryAfterMs(header: string | null | undefined, now = Date.
   return Math.min(Math.max(delta, 1_000), MAX_RETRY_AFTER_MS);
 }
 
-function sanitizeDisplayText(value: string, maxChars = 160): string {
-  const text = terminalText(value).replace(/\s+/gu, " ").trim();
-  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
-}
-
-export function errorMessage(error: unknown, secrets: readonly string[] = []): string {
-  let text = error instanceof Error ? error.message : String(error);
-  for (const secret of [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length)) {
-    text = text.replaceAll(secret, "<redacted>");
-  }
-  return sanitizeDisplayText(text
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>")
-    .replace(/"(access|refresh|access_token|refresh_token|token|api_key)"\s*:\s*"[^"]+"/gi, '"$1":"<redacted>"')
-    .replace(/\b(access|refresh)[_-][A-Za-z0-9._~+/=-]+/gi, "$1-<redacted>"), 600);
-}
-
 export async function awaitWithDeadline<T>(
   operation: Promise<T>,
   signal: AbortSignal,
@@ -381,42 +329,15 @@ async function readBoundedResponse(
   description: string,
   signal: AbortSignal,
 ): Promise<string> {
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let truncated = false;
-  const abort = () => void reader.cancel().catch(() => undefined);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const remaining = maxBytes - total;
-      if (value.byteLength > remaining) {
-        if (remaining > 0) chunks.push(value.subarray(0, remaining));
-        total = maxBytes;
-        truncated = true;
-        await reader.cancel();
-        break;
-      }
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    signal.removeEventListener("abort", abort);
-    reader.releaseLock();
-  }
-  if (truncated && !truncateOverflow) {
-    throw new Error(`${description} response exceeded ${maxBytes} bytes.`);
-  }
-  const text = new TextDecoder().decode(Buffer.concat(chunks, total));
+  const { bytes, truncated } = await readBoundedResponseBytes(
+    response,
+    maxBytes,
+    truncateOverflow,
+    description,
+    signal,
+  );
+  const text = new TextDecoder().decode(bytes);
   return truncated ? `${text}…` : text;
-}
-
-function hasHeader(headers: Record<string, string>, name: string): boolean {
-  return Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
 }
 
 export function displayString(value: unknown): string | undefined {

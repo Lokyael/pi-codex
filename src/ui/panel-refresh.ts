@@ -1,5 +1,6 @@
 import type { PanelAccount, PanelOptions } from "./panel.ts";
-import { errorMessage, type CodexRequestAuth } from "../quota/client.ts";
+import type { CodexRequestAuth } from "../quota/client.ts";
+import { errorMessage } from "../shared/values.ts";
 import type { CheckAllAccountTarget, CodexUsageController } from "../quota/refresh.ts";
 import { formatBackoffShort } from "../quota/store.ts";
 
@@ -13,12 +14,13 @@ export function panelRefresh(
       const row = rows.find((item) => item.name === name);
       if (!row) throw new Error("Account no longer available.");
       row.issue = undefined;
+      row.issueTone = undefined;
       const outcome = await controller.manualRefresh({
         accountKey: row.key, signal, resolveAuth: () => resolve(row, signal),
       });
-      if (outcome.status === "cooldown") return `${name}: next refresh in ${Math.ceil(outcome.remainingMs / 1000)}s`;
-      if (outcome.status === "backoff") return formatBackoffShort(outcome.backoff, now());
-      if (outcome.status === "error") return `${name}: ${outcome.message}`;
+      if (outcome.status === "cooldown") return { message: `${name}: next refresh in ${Math.ceil(outcome.remainingMs / 1000)}s`, tone: "warning" };
+      if (outcome.status === "backoff") return { message: formatBackoffShort(outcome.backoff, now()), tone: "warning" };
+      if (outcome.status === "error") return { message: `${name}: ${outcome.message}`, tone: "error" };
       return "";
     }
 
@@ -39,11 +41,19 @@ export function panelRefresh(
     let updated = 0, cached = 0;
     for (const [i, item] of results.entries()) {
       ordered[i].issue = undefined;
+      ordered[i].issueTone = undefined;
       if (item.status === "live") updated++;
       else if (item.status === "cached") cached++;
-      else if (item.status !== "expired") ordered[i].issue = item.message ?? item.status;
+      else if (item.status !== "expired") {
+        ordered[i].issue = item.message ?? item.status;
+        ordered[i].issueTone = item.status === "error" ? "error" : "warning";
+      }
     }
     const skipped = results.length - updated - cached;
-    return `${updated} updated · ${cached} cached${skipped ? ` · ${skipped} skipped or failed` : ""}`;
+    const hasError = results.some((item) => item.status === "error");
+    return {
+      message: `${updated} updated · ${cached} cached${skipped ? ` · ${skipped} skipped or failed` : ""}`,
+      tone: hasError ? "error" : skipped ? "warning" : "info",
+    };
   };
 }

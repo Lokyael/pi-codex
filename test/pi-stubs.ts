@@ -24,6 +24,30 @@ export function builtinProviders() {
   return [];
 }
 
+export function clampThinkingLevel(
+  model: { reasoning?: boolean; thinkingLevelMap?: Record<string, string | null | undefined> },
+  level: string,
+): string {
+  if (!model.reasoning) return "off";
+  const order = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const supported = order.filter((item) => {
+    const mapped = model.thinkingLevelMap?.[item];
+    if (mapped === null) return false;
+    if (item === "xhigh" || item === "max") return mapped !== undefined;
+    return true;
+  });
+  if (supported.includes(level)) return level;
+  const idx = order.indexOf(level);
+  if (idx === -1) return supported[0] ?? "off";
+  for (let i = idx; i < order.length; i += 1) {
+    if (supported.includes(order[i])) return order[i];
+  }
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (supported.includes(order[i])) return order[i];
+  }
+  return supported[0] ?? "off";
+}
+
 export class SettingsManager {
   static create(_cwd: string, _agentDir: string): SettingsManager {
     return new SettingsManager();

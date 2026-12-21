@@ -26,3 +26,37 @@ export async function raceWithSignal<T>(task: Promise<T>, signal: AbortSignal, o
     signal.removeEventListener("abort", abort);
   }
 }
+
+export type TimeoutScope = {
+  signal: AbortSignal;
+  timedOut(): boolean;
+  dispose(): void;
+};
+
+/** Combine a caller signal with a wall-clock deadline while distinguishing timeout from caller abort. */
+export function createTimeoutScope(
+  callerSignal: AbortSignal,
+  timeoutMs: number,
+  timeoutError?: () => Error,
+): TimeoutScope {
+  const controller = new AbortController();
+  if (callerSignal.aborted) {
+    controller.abort(callerSignal.reason);
+    return { signal: controller.signal, timedOut: () => false, dispose() {} };
+  }
+  let expired = false;
+  const onAbort = () => controller.abort(callerSignal.reason);
+  callerSignal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    expired = true;
+    controller.abort(timeoutError?.() ?? new DOMException(`Timed out after ${Math.round(timeoutMs / 1000)}s.`, "TimeoutError"));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    timedOut: () => expired,
+    dispose() {
+      clearTimeout(timer);
+      callerSignal.removeEventListener("abort", onAbort);
+    },
+  };
+}

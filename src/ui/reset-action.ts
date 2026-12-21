@@ -7,8 +7,9 @@ import {
   listCodexResetCredits, resetConfirmationLines, resetLabel, resetOptionExpiration,
 } from "../quota/reset.ts";
 import {
-  awaitWithDeadline, CodexHttpError, type CodexRequestAuth, errorMessage,
+  awaitWithDeadline, CodexHttpError, type CodexRequestAuth,
 } from "../quota/client.ts";
+import { errorMessage } from "../shared/values.ts";
 import { CODEX_PROVIDER_ID } from "../accounts/oauth.ts";
 import type { CodexUsageController } from "../quota/refresh.ts";
 import { formatBackoffShort, isActiveBackoff } from "../quota/store.ts";

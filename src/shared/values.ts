@@ -25,3 +25,19 @@ export function nonnegativeInteger(value: unknown): number | undefined {
   const n = asNumber(value);
   return n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
+
+export function sanitizeDisplayText(value: string, maxChars = 160): string {
+  const text = terminalText(value).replace(/\s+/gu, " ").trim();
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+}
+
+export function errorMessage(error: unknown, secrets: readonly string[] = []): string {
+  let text = error instanceof Error ? error.message : String(error);
+  for (const secret of [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    text = text.replaceAll(secret, "<redacted>");
+  }
+  return sanitizeDisplayText(text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>")
+    .replace(/"(access|refresh|access_token|refresh_token|token|api_key)"\s*:\s*"[^"]+"/gi, '"$1":"<redacted>"')
+    .replace(/\b(access|refresh)[_-][A-Za-z0-9._~+/=-]+/gi, "$1-<redacted>"), 600);
+}

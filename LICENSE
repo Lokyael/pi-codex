@@ -3,6 +3,11 @@ MIT License
 Copyright (c) 2026 pi-codex contributors
 Portions derived from @narumitw/pi-accounts and @narumitw/pi-usage
 Copyright (c) 2026 narumiruna
+IQ task generator/grader/drift logic in src/probes/iq-core.ts derived from
+HoneyMeta/ccfingerprint (src/iq.js)
+Copyright (c) 2026 HoneyMeta
+Uses lmfpd-sdk (Ikaleio/dubias), MIT License
+Copyright (c) 2026 xqy2006
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

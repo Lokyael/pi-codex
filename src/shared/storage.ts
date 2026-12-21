@@ -9,6 +9,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   watch,
@@ -82,7 +83,7 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
     this.ensureParentDirectory();
     const release = this.acquireLockSyncWithRetry();
     try {
-      const { result, next } = mutator(this.readSnapshot());
+      const { result, next } = mutator(this.readCurrent(true));
       if (next !== undefined) this.writePrivate(next);
       return result;
     } finally {
@@ -95,7 +96,7 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    this.ensureParentDirectory();
+    ensurePrivateDirectory(dirname(this.filePath));
     return this.transaction(mutator, signal);
   }
 
@@ -103,28 +104,23 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
     mutate: (raw: string | undefined) => Promise<StorageLockResult<T>>,
     signal?: AbortSignal,
   ): Promise<T> {
-    let compromised: Error | undefined;
-    const release = await this.acquireLockAsync((error) => { compromised = error; }, signal);
-    const check = () => {
-      if (compromised) throw compromised;
-      signal?.throwIfAborted();
-    };
-    try {
-      check();
-      const { result, next } = await mutate(this.readSnapshot());
+    return withAsyncPathLock(this.filePath, signal, async (check) => {
+      const { result, next } = await mutate(this.readCurrent(true));
       check();
       if (next !== undefined) this.writePrivate(next);
       check();
       return result;
-    } finally {
-      await release().catch(() => undefined);
-    }
+    });
   }
 
-  /** Outside a transaction only for stale-tolerant display. */
+  /** Outside a transaction only for stale-tolerant display (never modifies permissions). */
   readSnapshot(): string | undefined {
+    return this.readCurrent(false);
+  }
+
+  private readCurrent(tightenMode: boolean): string | undefined {
     this.checkConflict();
-    return pathEntryExists(this.filePath) ? readPrivateRegularFile(this.filePath) : undefined;
+    return pathEntryExists(this.filePath) ? readPrivateRegularFile(this.filePath, tightenMode) : undefined;
   }
 
   /** Never start a second, independent budget or seat registry in an occupied directory. */
@@ -137,22 +133,7 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
 
   /** Atomic writes replace the inode. Watch its parent and ignore lock/temp files and chmod on read. */
   watchWrites(onWrite: () => void): () => void {
-    const name = basename(this.filePath);
-    let pending: ReturnType<typeof setTimeout> | undefined;
-    const watcher = watch(dirname(this.filePath), { persistent: false }, (event, filename) => {
-      if (event !== "rename" || filename !== name || pending) return;
-      pending = setTimeout(() => {
-        pending = undefined;
-        onWrite();
-      }, 75);
-      pending.unref();
-    });
-    const close = () => {
-      clearTimeout(pending);
-      watcher.close();
-    };
-    watcher.on("error", close);
-    return close;
+    return watchDirectoryEntry(this.filePath, onWrite);
   }
 
   private fileOrLockExistsForRead(): boolean {
@@ -163,30 +144,7 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
   }
 
   private ensureParentDirectory(): void {
-    const parent = dirname(this.filePath);
-    mkdirSync(parent, { recursive: true, mode: 0o700 });
-    chmodSync(parent, 0o700);
-  }
-
-  private async acquireLockAsync(onCompromised: (error: Error) => void, signal?: AbortSignal) {
-    let delayMs = ASYNC_LOCK_MIN_TIMEOUT_MS;
-    for (let attempt = 0; ; attempt += 1) {
-      signal?.throwIfAborted();
-      try {
-        const release = await lockfile.lock(this.filePath, {
-          realpath: false,
-          stale: ASYNC_LOCK_STALE_MS,
-          onCompromised,
-        });
-        if (!signal?.aborted) return release;
-        await release().catch(() => undefined);
-        signal.throwIfAborted();
-      } catch (error) {
-        if (!isLockHeldError(error) || attempt >= ASYNC_LOCK_RETRIES) throw error;
-        await abortableDelay(Math.min(delayMs * (1 + Math.random()), ASYNC_LOCK_MAX_TIMEOUT_MS), signal);
-        delayMs = Math.min(delayMs * 2, ASYNC_LOCK_MAX_TIMEOUT_MS);
-      }
-    }
+    ensurePrivateDirectory(dirname(this.filePath));
   }
 
   private acquireLockSyncWithRetry(): () => void {
@@ -206,8 +164,7 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
   private writePrivate(contents: string): void {
     const tempPath = `${this.filePath}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(tempPath, contents, { mode: 0o600, flag: "wx" });
-      chmodSync(tempPath, 0o600);
+      writePrivateFile(tempPath, contents);
       renameSync(tempPath, this.filePath);
       chmodSync(this.filePath, 0o600);
     } finally {
@@ -216,7 +173,7 @@ export class FileAccountStorageBackend implements AccountStorageBackend {
   }
 }
 
-function pathEntryExists(filePath: string): boolean {
+export function pathEntryExists(filePath: string): boolean {
   try {
     lstatSync(filePath);
     return true;
@@ -226,7 +183,82 @@ function pathEntryExists(filePath: string): boolean {
   }
 }
 
-function readPrivateRegularFile(filePath: string): string {
+export function watchDirectoryEntry(targetPath: string, onWrite: () => void): () => void {
+  const name = basename(targetPath);
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  const watcher = watch(dirname(targetPath), { persistent: false }, (event, filename) => {
+    if (event !== "rename" || filename !== name || pending) return;
+    pending = setTimeout(() => {
+      pending = undefined;
+      onWrite();
+    }, 75);
+    pending.unref();
+  });
+  const close = () => {
+    clearTimeout(pending);
+    watcher.close();
+  };
+  watcher.on("error", close);
+  return close;
+}
+
+export function ensurePrivateDirectory(dir: string, tightenExisting = true): void {
+  const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (tightenExisting || created !== undefined) chmodSync(dir, 0o700);
+}
+
+export function writePrivateFile(filePath: string, contents: Uint8Array | string): void {
+  writeFileSync(filePath, contents, { mode: 0o600, flag: "wx" });
+  chmodSync(filePath, 0o600);
+}
+
+export async function withAsyncPathLock<T>(
+  targetPath: string,
+  signal: AbortSignal | undefined,
+  fn: (check: () => void) => Promise<T>,
+  options: { maxDelayMs?: number; tightenParent?: boolean } = {},
+): Promise<T> {
+  signal?.throwIfAborted();
+  ensurePrivateDirectory(dirname(targetPath), options.tightenParent !== false);
+  let compromised: Error | undefined;
+  const maxDelayMs = options.maxDelayMs ?? ASYNC_LOCK_MAX_TIMEOUT_MS;
+  let delayMs = ASYNC_LOCK_MIN_TIMEOUT_MS;
+  let release: (() => Promise<void>) | undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    try {
+      release = await lockfile.lock(targetPath, {
+        realpath: false,
+        stale: ASYNC_LOCK_STALE_MS,
+        onCompromised: (error) => { compromised = error; },
+      });
+      if (!signal?.aborted) break;
+      await release().catch(() => undefined);
+      release = undefined;
+      signal.throwIfAborted();
+    } catch (error) {
+      if (!isLockHeldError(error) || attempt >= ASYNC_LOCK_RETRIES) throw error;
+      await abortableDelay(Math.min(delayMs * (1 + Math.random()), maxDelayMs), signal);
+      delayMs = Math.min(delayMs * 2, maxDelayMs);
+    }
+  }
+  const check = () => {
+    if (compromised) throw compromised;
+    signal?.throwIfAborted();
+  };
+  try {
+    check();
+    return await fn(check);
+  } finally {
+    await release?.().catch(() => undefined);
+  }
+}
+
+export function readPrivateRegularFileBytes(
+  filePath: string,
+  options: { maxBytes?: number; tightenMode?: boolean } = {},
+): Uint8Array {
+  const { maxBytes, tightenMode = true } = options;
   const info = lstatSync(filePath);
   if (!info.isFile() || info.isSymbolicLink()) {
     throw new Error(`Storage path must be a regular file: ${filePath}`);
@@ -234,14 +266,33 @@ function readPrivateRegularFile(filePath: string): string {
   let descriptor: number | undefined;
   try {
     descriptor = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    if (!fstatSync(descriptor).isFile()) {
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) {
       throw new Error(`Storage path must be a regular file: ${filePath}`);
     }
-    fchmodSync(descriptor, 0o600);
-    return readFileSync(descriptor, "utf8");
+    if (maxBytes !== undefined && stat.size > maxBytes) {
+      throw new Error(`Storage file exceeds size limit: ${filePath}`);
+    }
+    if (tightenMode && (stat.mode & 0o777) !== 0o600) fchmodSync(descriptor, 0o600);
+    if (maxBytes === undefined) return readFileSync(descriptor);
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1));
+    let total = 0;
+    while (true) {
+      const read = readSync(descriptor, buf, 0, Math.min(buf.length, maxBytes + 1 - total), null);
+      if (read === 0) break;
+      total += read;
+      if (total > maxBytes) throw new Error(`Storage file exceeds size limit: ${filePath}`);
+      chunks.push(Buffer.from(buf.subarray(0, read)));
+    }
+    return Buffer.concat(chunks, total);
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
   }
+}
+
+function readPrivateRegularFile(filePath: string, tightenMode: boolean): string {
+  return Buffer.from(readPrivateRegularFileBytes(filePath, { tightenMode })).toString("utf8");
 }
 
 function isLockHeldError(error: unknown): error is NodeJS.ErrnoException {

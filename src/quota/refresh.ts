@@ -1,6 +1,7 @@
 import { abortableDelay, abortError, isAbortError, raceWithSignal } from "../shared/async.ts";
+import { errorMessage } from "../shared/values.ts";
 import {
-  CodexHttpError, type CodexRequestAuth, DEFAULT_USAGE_TIMEOUT_MS, errorMessage, fetchCodexUsage,
+  CodexHttpError, type CodexRequestAuth, DEFAULT_USAGE_TIMEOUT_MS, fetchCodexUsage,
 } from "./client.ts";
 import type { UsageReport } from "./windows.ts";
 import {

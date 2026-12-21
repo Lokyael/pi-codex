@@ -1,4 +1,6 @@
 import type { Capacity } from "./capacity.ts";
+import { findHeader, normalizeHeaders } from "../shared/http.ts";
+import { asNumber, asObject } from "../shared/values.ts";
 
 /** All times are milliseconds. Only observations, never projections, are saved. */
 export type QuotaWindow = {
@@ -64,6 +66,70 @@ export function projectQuota(entry: AccountQuota | undefined, now: number): Proj
       estimated: known && reset, remaining: !known ? null : reset ? 100 : w.remaining,
     };
   });
+}
+
+export function hasCodexConsumption(
+  message: {
+    role?: string;
+    provider?: string;
+    stopReason?: string;
+    usage?: { totalTokens?: number; input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  } | undefined,
+): boolean {
+  if (!message || message.role !== "assistant" || message.provider !== "openai-codex" ||
+      message.stopReason === "error" || message.stopReason === "aborted" || !message.usage) return false;
+  const { totalTokens, input, output, cacheRead, cacheWrite } = message.usage;
+  return [totalTokens, input, output, cacheRead, cacheWrite]
+    .some((n) => typeof n === "number" && Number.isFinite(n) && n > 0);
+}
+
+export function isQuotaHeaderResponse(status: number, headers: Record<string, string>): boolean {
+  return status === 200 && findHeader(headers, "x-codex-primary-used-percent") !== undefined;
+}
+
+/** Merge a response header or stream event observation into the current turn's quota accumulators. */
+export function observeCodexQuota(
+  current: { quota?: QuotaWindow[]; pairedQuota?: QuotaWindow[] },
+  source: { event: unknown } | { headers: Record<string, string> },
+  capturedAt: number,
+): { quota: QuotaWindow[]; pairedQuota?: QuotaWindow[]; windows: QuotaWindow[] } | undefined {
+  const normalized = "headers" in source ? { headers: normalizeHeaders(source.headers) } : source;
+  const windows = quotaFromCodexResponse(normalized, capturedAt);
+  if (!windows) return;
+  return {
+    windows,
+    pairedQuota: windows.length === 2 ? windows : current.pairedQuota,
+    quota: mergeWindows(current.quota, windows),
+  };
+}
+
+/** Only copy numeric quota fields from the model response, never raw events or headers. */
+export function quotaFromCodexResponse(
+  source: { event: unknown } | { headers: Record<string, string> },
+  capturedAt: number,
+): QuotaWindow[] | undefined {
+  const event = "event" in source ? asObject(source.event) : undefined;
+  if ("event" in source && (event?.type !== "codex.rate_limits" || (event.limit_id && event.limit_id !== "codex"))) return;
+  const limits = asObject(event?.rate_limits);
+  const window = (position: "primary" | "secondary"): QuotaWindow | undefined => {
+    const data = asObject(limits?.[position]);
+    const field = (name: string) => "headers" in source
+      ? source.headers[`x-codex-${position}-${name.replaceAll("_", "-")}`]
+      : data?.[name];
+    const used = asNumber(field("used_percent"));
+    const minutes = asNumber(field("window_minutes"));
+    const reset = asNumber(field("reset_at"));
+    if (used === undefined || used < 0 || used > 100 || minutes === undefined || minutes <= 0 ||
+        reset === undefined || !Number.isSafeInteger(reset) || reset * 1000 <= capturedAt) return;
+    return {
+      id: `codex:${position}`, groupId: "codex", groupLabel: "Codex", measuredAt: capturedAt,
+      remaining: 100 - used, windowMinutes: Math.ceil(minutes), resetsAt: reset * 1000,
+    };
+  };
+  const primary = window("primary");
+  if (!primary) return;
+  const secondary = window("secondary");
+  return secondary ? [primary, secondary] : [primary];
 }
 
 export function baseWindows<T extends QuotaWindow>(windows: T[]) {

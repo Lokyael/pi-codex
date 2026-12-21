@@ -1,8 +1,11 @@
+import { join } from "node:path";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { prepareAccountRequest, waitForActivation } from "./sessions/activation.ts";
-import { AccountStore, getOwnCredential } from "./accounts/store.ts";
+import { ACCOUNTS_FILE, AccountStore, getOwnCredential } from "./accounts/store.ts";
 import { abortError, isAbortError } from "./shared/async.ts";
+import { FileAccountStorageBackend } from "./shared/storage.ts";
+import { errorMessage } from "./shared/values.ts";
 import { verifyCodexResetAuth } from "./quota/reset.ts";
 import {
   assertSameAccount,
@@ -10,12 +13,9 @@ import {
   quotaKey,
   type CodexRequestAuth,
   DEFAULT_USAGE_TIMEOUT_MS,
-  hasOfficialCodexOrigin,
-  errorMessage,
-  quotaFromCodexResponse,
 } from "./quota/client.ts";
 import { createFooter, setStatus } from "./ui/footer.ts";
-import { lastObservation, mergeWindows } from "./quota/windows.ts";
+import { hasCodexConsumption, isQuotaHeaderResponse, lastObservation, observeCodexQuota } from "./quota/windows.ts";
 import { loginAccount, removeAccount } from "./accounts/manage.ts";
 import {
   activeAccountName, hasEnvironmentSelection, readEnvironmentAccount,
@@ -36,13 +36,21 @@ import { SessionOccupancy } from "./sessions/occupancy.ts";
 import { selectedModel, startupModel, tryAutoBindDefaultCodexModel } from "./sessions/model.ts";
 import { panelRefresh } from "./ui/panel-refresh.ts";
 import { assertCodexOrigins, resolveRuntimeModelAccess } from "./accounts/verification.ts";
-import { LONG_RUN_REFRESH_MS, UsageCacheStore } from "./quota/store.ts";
+import { hasOfficialCodexOrigin } from "./quota/client.ts";
+import { LONG_RUN_REFRESH_MS, USAGE_CACHE_FILE, UsageCacheStore } from "./quota/store.ts";
+import { PROBE_STORE_FILE, ProbeStore } from "./probes/store.ts";
+import { defaultDubiasDir, readLocalDubiasMeta, watchDubiasMeta } from "./probes/dubias-data.ts";
+import { DEFAULT_IQ_LEVEL, effectiveThinkingLevel, iqScorerVersion, ProbeAuthError, routeScorerVersion } from "./probes/runner.ts";
+import type { PanelNoticeTone } from "./ui/panel.ts";
+import type { ProbeActionDependencies } from "./ui/probe-action.ts";
 
 const UNBOUND = "Select a Codex account with /codex.";
 
 type CodexExtensionDependencies = {
   store?: AccountStore;
   cacheStore?: UsageCacheStore;
+  probeStore?: ProbeStore;
+  probe?: ProbeActionDependencies;
   provider?: CodexProviderAdapter;
   agentDir?: string;
   now?: () => number;
@@ -55,8 +63,16 @@ type CodexExtensionDependencies = {
 };
 
 export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexExtensionDependencies = {}): void {
-  const store = dependencies.store ?? new AccountStore();
-  const cacheStore = dependencies.cacheStore ?? new UsageCacheStore();
+  const agentDir = dependencies.agentDir;
+  const store = dependencies.store ?? new AccountStore(
+    agentDir ? new FileAccountStorageBackend(join(agentDir, ACCOUNTS_FILE)) : undefined,
+  );
+  const cacheStore = dependencies.cacheStore ?? new UsageCacheStore(
+    agentDir ? new FileAccountStorageBackend(join(agentDir, USAGE_CACHE_FILE), join(agentDir, "pi-codex-cache.json")) : undefined,
+  );
+  const probeStore = dependencies.probeStore ?? new ProbeStore(
+    agentDir ? new FileAccountStorageBackend(join(agentDir, PROBE_STORE_FILE)) : undefined,
+  );
   const now = dependencies.now ?? (() => Date.now());
   const usageTimeoutMs = dependencies.usageTimeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS;
   const usageController = new CodexUsageController(cacheStore, {
@@ -76,6 +92,12 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     if (!owner?.passiveController) return;
     owner.passiveController.abort(new DOMException("Passive usage refresh cancelled", "AbortError"));
     owner.passiveController = undefined;
+  };
+
+  const cancelProbe = (owner: SessionSelectionOwner | undefined): void => {
+    if (!owner?.probeController) return;
+    owner.probeController.abort(new DOMException("Probe cancelled", "AbortError"));
+    owner.probeController = undefined;
   };
 
   const reserveAutomaticSeat = (owner: SessionSelectionOwner, key: string): boolean => {
@@ -137,6 +159,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
 
   const stopOwner = (ctx: ExtensionContext, owner: SessionSelectionOwner) => {
     cancelPassiveRefresh(owner);
+    cancelProbe(owner);
     owner.controller.abort();
     owner.appliedIdentity = undefined;
     owner.syncTask = owner.pendingSyncTask = owner.startupTask = undefined;
@@ -206,6 +229,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     owner.error = undefined;
     if (owner.usageRun) owner.usageRun.nextCheckAt = Infinity;
     cancelPassiveRefresh(owner);
+    cancelProbe(owner);
     return true;
   };
 
@@ -381,21 +405,103 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
   const readLogin = async (name: string, signal: AbortSignal) =>
     getOwnCredential((await store.readAsync(signal)).accounts, name);
 
+  const verifyRuntimeAccess = async (
+    ctx: ExtensionContext,
+    owner: SessionSelectionOwner,
+    options: {
+      expectedAccountName?: string;
+      expectedKey?: string;
+      checkRuntimeAccess?: boolean;
+      requireActiveResult?: boolean;
+      requireModelId?: string;
+      signal?: AbortSignal;
+      isCurrent?: () => boolean;
+      makeError?: (message: string) => Error;
+    } = {},
+  ) => {
+    const makeError = (message: string): Error =>
+      options.makeError ? options.makeError(message) : new Error(message);
+    const wrapAuthError = (error: unknown): Error =>
+      error instanceof Error && isAbortError(error) ? error : makeError(errorMessage(error));
+    const current = () => isOwnerCurrent(owner) && (!options.isCurrent || options.isCurrent());
+    if (!current()) throw makeError("Codex account, model, or thinking level changed.");
+    try { assertCodexOrigins(ctx); } catch (error) { throw wrapAuthError(error); }
+    const verified = owner.coordinator.getActiveVerifiedCredential(ctx);
+    if (!verified ||
+        (options.requireActiveResult && owner.result?.status !== "active") ||
+        (options.expectedKey !== undefined && (options.expectedKey !== owner.usageKey || options.expectedKey !== verified.key)) ||
+        (options.expectedAccountName !== undefined && verified.accountName !== options.expectedAccountName)) {
+      throw makeError("Codex account is no longer active.");
+    }
+    if (options.requireModelId !== undefined && !owner.coordinator.isModelAvailable(options.requireModelId)) {
+      throw makeError(`Model ${options.requireModelId} is not available to this Codex account.`);
+    }
+    const liveModel = ctx.model;
+    let runtimeAccess: string | undefined;
+    if (options.checkRuntimeAccess && liveModel?.provider === CODEX_PROVIDER_ID) {
+      if (ctx.model !== liveModel) throw makeError("Codex model changed.");
+      try {
+        runtimeAccess = await resolveRuntimeModelAccess(ctx, liveModel);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        throw wrapAuthError(error);
+      }
+      options.signal?.throwIfAborted();
+      if (!current() || ctx.model !== liveModel || runtimeAccess !== verified.access) {
+        throw makeError("Codex runtime authentication changed.");
+      }
+      try { assertCodexOrigins(ctx); } catch (error) { throw wrapAuthError(error); }
+    }
+    return { verified, liveModel, runtimeAccess };
+  };
+
+  const verifyActiveCredential = async (
+    ctx: ExtensionContext,
+    owner: SessionSelectionOwner,
+    key: string,
+    signal: AbortSignal,
+    options: {
+      expectedAccountName?: string;
+      checkRuntimeAccess?: boolean;
+      requireModelId?: string;
+      isCurrent?: () => boolean;
+      makeError?: (message: string) => Error;
+    } = {},
+  ) => {
+    const makeError = (message: string): Error =>
+      options.makeError ? options.makeError(message) : new Error(message);
+    const wrapAuthError = (error: unknown): Error =>
+      error instanceof Error && isAbortError(error) ? error : makeError(errorMessage(error));
+    const current = () => isOwnerCurrent(owner) && (!options.isCurrent || options.isCurrent());
+    signal.throwIfAborted();
+    const { verified, liveModel } = await verifyRuntimeAccess(ctx, owner, {
+      ...options,
+      expectedKey: key,
+      checkRuntimeAccess: false,
+      signal,
+    });
+    const stored = await readLogin(verified.accountName, signal);
+    signal.throwIfAborted();
+    try { assertSameAccount(stored, key); } catch (error) { throw wrapAuthError(error); }
+    if (!current() || (options.requireModelId !== undefined && ctx.model !== liveModel) ||
+        verified.accountName !== activeAccountName(owner) ||
+        stored.access !== verified.access || stored.expires <= now()) {
+      throw makeError("Codex login changed or expired. Refresh again.");
+    }
+    const { runtimeAccess } = await verifyRuntimeAccess(ctx, owner, {
+      ...options,
+      expectedKey: key,
+      signal,
+    });
+    return { stored, verified, liveModel, runtimeAccess };
+  };
+
   const resolveActiveUsageAuth = async (
     ctx: ExtensionContext, owner: SessionSelectionOwner, key: string, purpose: "usage" | "reset" = "usage",
   ): Promise<CodexRequestAuth> => {
-    assertCodexOrigins(ctx);
-    const verified = owner.coordinator.getActiveVerifiedCredential(ctx);
-    if (!verified || key !== owner.usageKey || key !== verified.key) throw new Error("Codex account is no longer active.");
-    const runtimeAccess = purpose === "reset" && ctx.model?.provider === CODEX_PROVIDER_ID
-      ? await resolveRuntimeModelAccess(ctx, ctx.model) : undefined;
-    const stored = await readLogin(verified.accountName, owner.signal);
-    assertSameAccount(stored, key);
-    if (!isOwnerCurrent(owner) || key !== owner.usageKey || verified.accountName !== activeAccountName(owner) ||
-        stored.access !== verified.access || stored.expires <= now()) {
-      throw new Error("Codex login changed or expired. Refresh again.");
-    }
-    assertCodexOrigins(ctx);
+    const { stored, runtimeAccess } = await verifyActiveCredential(ctx, owner, key, owner.signal, {
+      checkRuntimeAccess: purpose === "reset",
+    });
     return purpose === "reset" ? verifyCodexResetAuth(runtimeAccess ?? "", stored) : usageAuth(stored);
   };
 
@@ -418,6 +524,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       };
       let selected: string | undefined;
       let notice: string | undefined;
+      let noticeTone: PanelNoticeTone | undefined;
       while (isCurrent()) {
         const data = await store.readAsync(signal).catch((error) => {
           if (isCurrent()) ctx.ui.notify(`Cannot load Codex accounts: ${errorMessage(error)}`, "error");
@@ -447,10 +554,30 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
           try { return await runRefresh(...params); }
           finally { if (isCurrent()) void renderStatusFromCache(ctx, owner); }
         };
+        const getThinking = () => (typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : "off");
+        const dubiasDir = dependencies.probe?.dubiasDir ?? (dependencies.agentDir ? defaultDubiasDir(dependencies.agentDir) : undefined);
+        const probeDeps = dubiasDir !== undefined ? { ...dependencies.probe, dubiasDir } : dependencies.probe;
+        const readRouteScorerVersion = () => {
+          const meta = readLocalDubiasMeta(dubiasDir);
+          return meta ? routeScorerVersion(meta.builtAt) : "";
+        };
+        const fallbackNotice = owner.environmentError || owner.error ||
+          (selectedName && owner.result?.status === "error" ? "Authentication failed · fail-closed" : undefined);
         const choice = await pickCodexAction(ctx, {
           accounts, occupancy: owner.occupancy,
           pinned: hasEnvironmentSelection(owner), canReset: ctx.model?.provider === CODEX_PROVIDER_ID,
-          notice: notice || owner.environmentError || owner.error || (selectedName && owner.result?.status === "error" ? "Authentication failed · fail-closed" : undefined),
+          probe: {
+            enabled: ctx.model?.provider === CODEX_PROVIDER_ID && !owner.error && !owner.environmentError &&
+              owner.result?.status === "active" && owner.coordinator.isModelAvailable(ctx.model.id),
+            store: probeStore,
+            modelId: ctx.model?.provider === CODEX_PROVIDER_ID ? ctx.model.id : undefined,
+            effectiveEffort: ctx.model?.provider === CODEX_PROVIDER_ID ? effectiveThinkingLevel(ctx.model, getThinking()) : undefined,
+            iqScorerVersion: iqScorerVersion(DEFAULT_IQ_LEVEL),
+            readRouteScorerVersion,
+            watchDubias: (onChange) => watchDubiasMeta(dubiasDir, onChange),
+          },
+          notice: notice || fallbackNotice,
+          noticeTone: notice ? noticeTone : fallbackNotice ? "error" : undefined,
           selected, signal, cacheStore, now, refresh,
         }).catch((error) => {
           if (isCurrent()) ctx.ui.notify(`Cannot open Codex panel: ${errorMessage(error)}`, "error");
@@ -462,6 +589,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
         if (!key && action !== "add" && action !== "all") return;
         selected = name;
         notice = undefined;
+        noticeTone = undefined;
         try {
           if (action === "switch" || action === "add" || action === "remove") {
             await ctx.waitForIdle();
@@ -494,12 +622,85 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
               now, timeoutMs: usageTimeoutMs, fetchFn: dependencies.fetchFn,
             });
             await renderStatusFromCache(ctx, owner);
+          } else if (action === "probe" && name === activeAccountName(owner) && ctx.model?.provider === CODEX_PROVIDER_ID) {
+            // Capture selection/model/effort before awaiting dynamic import to prevent binding to a post-import switch.
+            const expectedRevision = owner.selectionRevision;
+            const expectedModelId = ctx.model.id;
+            const expectedBaseUrl = ctx.model.baseUrl;
+            const expectedEffort = effectiveThinkingLevel(ctx.model, getThinking());
+            const probeController = new AbortController();
+            cancelProbe(owner);
+            owner.probeController = probeController;
+            const isProbeCurrent = () => isCurrent() && !probeController.signal.aborted &&
+              !owner.error && !owner.environmentError &&
+              owner.selectionRevision === expectedRevision &&
+              name === activeAccountName(owner) &&
+              ctx.model?.provider === CODEX_PROVIDER_ID &&
+              ctx.model.id === expectedModelId &&
+              ctx.model.baseUrl === expectedBaseUrl &&
+              owner.result?.status === "active" &&
+              effectiveThinkingLevel(ctx.model, getThinking()) === expectedEffort;
+            try {
+              const { runProbeMenu } = await import("./ui/probe-action.ts");
+              if (!isCurrent()) return;
+              if (!isProbeCurrent()) {
+                notice = "Probe cancelled: active account, model, or thinking level changed.";
+                noticeTone = "warning";
+                continue;
+              }
+              const probeNotice = await runProbeMenu(ctx, {
+                account: name,
+                key,
+                getThinkingLevel: getThinking,
+                signal: AbortSignal.any([signal, probeController.signal]),
+                isCurrent: isProbeCurrent,
+                syncAuth,
+                verifyBeforeRequest: async (requestSignal) => {
+                  const liveThinking = getThinking();
+                  const { verified, liveModel } = await verifyActiveCredential(ctx, owner, key, requestSignal, {
+                    expectedAccountName: name,
+                    checkRuntimeAccess: true,
+                    requireModelId: expectedModelId,
+                    isCurrent: isProbeCurrent,
+                    makeError: (message) => new ProbeAuthError(message),
+                  });
+                  if (!liveModel || liveModel.provider !== CODEX_PROVIDER_ID) {
+                    throw new ProbeAuthError("Codex account, model, or thinking level changed.");
+                  }
+                  return {
+                    apiKey: verified.access,
+                    model: liveModel,
+                    thinkingLevel: liveThinking,
+                    effectiveEffort: effectiveThinkingLevel(liveModel, liveThinking),
+                  };
+                },
+                onConsumption: async (quota, pairedQuota) => {
+                  // Confirmed usage belongs to the already-verified account key even after a switch or shutdown.
+                  if (!hasOfficialCodexOrigin(expectedBaseUrl)) return;
+                  await cacheStore.recordConsumption(key, quota, now(), pairedQuota).catch(() => undefined);
+                },
+                probeStore,
+                now,
+                deps: probeDeps,
+              });
+              notice = probeNotice?.message;
+              noticeTone = probeNotice?.tone;
+            } finally {
+              if (owner.probeController === probeController) owner.probeController = undefined;
+            }
+            if (isCurrent()) await renderStatusFromCache(ctx, owner);
           } else if (action === "refresh" || action === "all") {
-            notice = await refresh(action === "all" ? undefined : name, signal, () => {});
+            const outcome = await refresh(action === "all" ? undefined : name, signal, () => {});
+            if (typeof outcome === "string") notice = outcome;
+            else {
+              notice = outcome.message;
+              noticeTone = outcome.tone;
+            }
           }
         } catch (error) {
           if (!isCurrent() || isAbortError(error)) return;
           notice = (owner.result?.status === "error" ? "Fail-closed · " : "") + errorMessage(error);
+          noticeTone = "error";
         }
       }
     },
@@ -559,6 +760,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
   pi.on("model_select", async (event, ctx) => {
     const existing = sessionOwners.get(ctx.sessionManager);
     cancelPassiveRefresh(existing);
+    cancelProbe(existing);
     if (existing?.usageRun) existing.usageRun.nextCheckAt = Infinity;
     const owner = await ensureSessionOwner(ctx);
     if (!owner || !isOwnerCurrent(owner)) return;
@@ -592,12 +794,20 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     }
   });
 
+  pi.on("thinking_level_select", (_event, ctx) => {
+    cancelProbe(sessionOwners.get(ctx.sessionManager));
+  });
+
   pi.on("input", (_event, ctx) => {
-    cancelPassiveRefresh(sessionOwners.get(ctx.sessionManager));
+    const existing = sessionOwners.get(ctx.sessionManager);
+    cancelPassiveRefresh(existing);
+    cancelProbe(existing);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    cancelPassiveRefresh(sessionOwners.get(ctx.sessionManager));
+    const existing = sessionOwners.get(ctx.sessionManager);
+    cancelPassiveRefresh(existing);
+    cancelProbe(existing);
     const owner = await ensureSessionOwner(ctx);
     if (!owner || !isOwnerCurrent(owner)) {
       ctx.abort();
@@ -660,13 +870,14 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       }
       if (!await prepareAccountRequest(ctx, owner, isOwnerCurrent, syncCodex)) return;
       if (!isOwnerCurrent(owner) || ctx.signal?.aborted) return;
-      assertCodexOrigins(ctx);
-      const verified = owner.coordinator.getActiveVerifiedCredential(ctx);
-      if (!verified || owner.result?.status !== "active" || ctx.model?.provider !== CODEX_PROVIDER_ID ||
-          !owner.coordinator.isModelAvailable(ctx.model.id) ||
-          await resolveRuntimeModelAccess(ctx, ctx.model) !== verified.access) {
+      if (ctx.model?.provider !== CODEX_PROVIDER_ID) {
         throw new Error("The selected model or OAuth login changed.");
       }
+      await verifyRuntimeAccess(ctx, owner, {
+        checkRuntimeAccess: true,
+        requireActiveResult: true,
+        requireModelId: ctx.model.id,
+      });
     } catch {
       if (isOwnerCurrent(owner) && !ctx.signal?.aborted) {
         ctx.abort();
@@ -743,17 +954,17 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       });
   }
 
-  const observeQuota = (ctx: ExtensionContext, source: Parameters<typeof quotaFromCodexResponse>[0]) => {
+  const observeQuota = (ctx: ExtensionContext, source: Parameters<typeof observeCodexQuota>[1]) => {
     const owner = sessionOwners.get(ctx.sessionManager);
     const run = owner?.usageRun;
     if (!owner || !run || !isOwnerCurrent(owner) || owner.usageKey !== run.accountKey) return;
     if (ctx.model?.provider !== CODEX_PROVIDER_ID || ctx.model.id !== run.modelId) return;
     if (!hasOfficialCodexOrigin(ctx.model.baseUrl)) return;
     const capturedAt = now();
-    const windows = quotaFromCodexResponse(source, capturedAt);
-    if (!windows) return;
-    if (windows.length === 2) run.pairedQuota = windows;
-    run.quota = mergeWindows(run.quota, windows);
+    const observed = observeCodexQuota(run, source, capturedAt);
+    if (!observed) return;
+    run.pairedQuota = observed.pairedQuota;
+    run.quota = observed.quota;
     run.nextCheckAt = Math.max(run.nextCheckAt, capturedAt + LONG_RUN_REFRESH_MS);
     void renderStatusFromCache(ctx, owner);
     // A normal model response supplied the footer data before the delayed GET was needed.
@@ -762,18 +973,19 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
 
   pi.on("after_provider_response", (event, ctx) => {
     if (event.status >= 400) {
-      cancelPassiveRefresh(sessionOwners.get(ctx.sessionManager));
+      const existing = sessionOwners.get(ctx.sessionManager);
+      cancelPassiveRefresh(existing);
       if (ctx.model?.provider === CODEX_PROVIDER_ID && (event.status === 403 || event.status === 429)) {
+        cancelProbe(existing);
         ctx.abort();
         ctx.ui.notify(`Codex HTTP ${event.status}: run stopped. Account unchanged.`, "warning");
       }
-    } else if (event.status === 200 && event.headers["x-codex-primary-used-percent"] !== undefined) {
+    } else if (isQuotaHeaderResponse(event.status, event.headers)) {
       observeQuota(ctx, { headers: event.headers });
     }
   });
 
   pi.on("provider_stream_event", (event, ctx) => {
-    if ((event.data as { type?: string } | null)?.type !== "codex.rate_limits") return;
     if (event.provider !== CODEX_PROVIDER_ID || event.model !== ctx.model?.id) return;
     observeQuota(ctx, { event: event.data });
   });
@@ -815,13 +1027,6 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
 
 function usageAuth(stored: OAuthCredential): CodexRequestAuth {
   return buildCodexRequestAuth(stored.access, stored.accountId, [stored.refresh]);
-}
-
-function hasCodexConsumption(message: TurnEndEvent["message"]): boolean {
-  if (message.role !== "assistant" || message.provider !== CODEX_PROVIDER_ID ||
-      message.stopReason === "error" || message.stopReason === "aborted" || !message.usage) return false;
-  const { totalTokens, input, output, cacheRead, cacheWrite } = message.usage;
-  return [totalTokens, input, output, cacheRead, cacheWrite].some((n) => Number.isFinite(n) && n > 0);
 }
 
 async function selectedCredential(

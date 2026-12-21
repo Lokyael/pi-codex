@@ -3,8 +3,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { type AccountStore, getOwnCredential, normalizeStoredCredential } from "./store.ts";
 import { raceWithSignal } from "../shared/async.ts";
 import { assertCodexEndpoint, assertCodexOrigins, verifyModelApiKeyAuth } from "./verification.ts";
-import { errorMessage, hasOfficialCodexOrigin, quotaKey, verifiedAccountId } from "../quota/client.ts";
-import { isRecord } from "../shared/values.ts";
+import { hasOfficialCodexOrigin, quotaKey, verifiedAccountId } from "../quota/client.ts";
+import { errorMessage, isRecord } from "../shared/values.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { CodexProviderAdapter } from "./oauth.ts";
 

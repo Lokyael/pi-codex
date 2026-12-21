@@ -14,13 +14,13 @@ import {
   buildCodexRequestAuth,
   CodexHttpError,
   CODEX_USAGE_URL,
-  errorMessage,
   fetchCodexJson,
   MAX_SUCCESS_BODY_BYTES,
   normalizeCodexBackendPayload,
   parseRetryAfterMs,
   quotaKey,
 } from "../src/quota/client.ts";
+import { errorMessage } from "../src/shared/values.ts";
 import { statusline } from "../src/ui/statusline.ts";
 import { FileAccountStorageBackend } from "../src/shared/storage.ts";
 import { CHECK_ALL_DELAY_MAX_MS, CHECK_ALL_DELAY_MIN_MS, CodexUsageController } from "../src/quota/refresh.ts";

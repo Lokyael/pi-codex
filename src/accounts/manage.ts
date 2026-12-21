@@ -1,5 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { assertSameAccount, errorMessage, quotaKey, verifiedAccountId } from "../quota/client.ts";
+import { assertSameAccount, quotaKey, verifiedAccountId } from "../quota/client.ts";
+import { errorMessage } from "../shared/values.ts";
 import { hasEnvironmentSelection, type PersistSelection, type SessionSelectionOwner, type SyncCodex } from "../sessions/owner.ts";
 import type { EnsureActiveProviderAuthResult } from "./auth.ts";
 import { type CodexProviderAdapter, loginWithOAuthUI } from "./oauth.ts";

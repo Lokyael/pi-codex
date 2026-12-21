@@ -32,6 +32,7 @@ export type SessionSelectionOwner = {
   startupCompleted: boolean;
   autoBindingModel: boolean;
   passiveController?: AbortController;
+  probeController?: AbortController;
   usageKey?: string;
   usageRun?: {
     accountKey: string;
