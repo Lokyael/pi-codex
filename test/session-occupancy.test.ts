@@ -581,3 +581,334 @@ it("fails closed on corrupt occupancy without disabling explicit choices or over
   await h.emit("session_shutdown");
   assert.equal(readFileSync(path, "utf8"), "broken");
 });
+
+it("blocks initial auto-selection when parentSession, usage history, or foreign/invalid selection entries exist", async (t) => {
+  const { open, store, state, seed } = fixture(t);
+  await seed();
+  await store.write({ version: 1, accounts: { work } });
+  for (const reason of ["startup", "new"]) {
+    const withoutHeader = open();
+    withoutHeader.ctx.sessionManager.getHeader = () => null as any;
+    await withoutHeader.emit("session_start", { reason });
+    assert.equal(withoutHeader.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
+    assert.equal(withoutHeader.entries.length, 0);
+    assert.equal(state.counts()?.size, 0);
+    await withoutHeader.emit("session_shutdown");
+    for (const parentSession of ["/tmp/parent.jsonl", ""]) {
+      const withParent = open({ parentSession });
+      await withParent.emit("session_start", { reason });
+      assert.equal(withParent.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
+      assert.equal(withParent.entries.length, 0);
+      assert.equal(state.counts()?.size, 0);
+      await withParent.emit("session_shutdown");
+    }
+  }
+  for (const entry of [
+    { type: "usage" },
+    { type: "custom", customType: "pi-codex-selection", data: { version: 1, sessionId: "other-session", account: "work", key } },
+    { type: "custom", customType: "pi-codex-selection", data: { broken: true } },
+    { type: "custom", customType: "pi-codex-selection", data: Object.assign([], { version: 1, sessionId: "session-1", account: "work", key }) },
+    { type: "custom", customType: "pi-codex-selection", data: Object.assign([], { version: 1, sessionId: "other-session", account: "work", key }) },
+    { type: "custom", customType: "pi-codex-selection", data: Object.assign(Object.create({ sessionId: "session-1" }), { version: 1, account: "work", key }) },
+  ]) {
+    const h = open({ initialEntries: [entry] });
+    await h.emit("session_start", { reason: "startup" });
+    assert.equal(h.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
+    assert.equal(h.entries.length, 1);
+    assert.equal(state.counts()?.size, 0);
+    await h.emit("session_shutdown");
+  }
+});
+
+it("does not inherit parent-branch selections on fork, preventing silent reversion after an account switch", async (t) => {
+  const { open, store, state, seed } = fixture(t);
+  const team = makeOAuthCredential("team");
+  await seed();
+  await seed(quotaKey(team));
+  await store.write({ version: 1, accounts: { work, team } });
+
+  // Simulates a parent session that started on "work", switched to "team" later, and was forked at an earlier message
+  // so the copied branch still ends on "work" (or contains "team"). Neither may be inherited under the new sessionId.
+  const branchEntries = [
+    { type: "custom", customType: "pi-codex-selection", data: { version: 1, sessionId: "parent", account: "work", key } },
+    { type: "message" },
+  ];
+  for (const entries of [
+    branchEntries,
+    [
+      ...branchEntries,
+      { type: "custom", customType: "pi-codex-selection", data: { version: 1, sessionId: "parent", account: "team", key: quotaKey(team) } },
+    ],
+    [
+      ...branchEntries,
+      { type: "custom", customType: "pi-codex-selection", data: { version: 1, sessionId: "parent", account: null } },
+    ],
+    [
+      ...branchEntries,
+      { type: "custom", customType: "pi-codex-selection", data: Object.assign([], { version: 1, sessionId: "parent", account: "team", key: quotaKey(team) }) },
+    ],
+    [],
+  ]) {
+    const h = open({ sessionId: "fork-1", parentSession: "/tmp/parent.jsonl", initialEntries: entries });
+    await h.emit("session_start", { reason: "fork" });
+    assert.equal(h.runtimeApiKeys.get(model.provider), FAIL_CLOSED_API_KEY);
+    assert.equal(h.entries.length, entries.length);
+    assert.equal(state.counts()?.size, 0);
+    assert.match(h.notifications.at(-1)!.message, /\/codex/);
+    await h.emit("session_shutdown");
+  }
+
+  // Own selection for the forked sessionId still restores normally even with older parent entries present.
+  const ownOverride = open({
+    sessionId: "fork-own",
+    parentSession: "/tmp/parent.jsonl",
+    initialEntries: [
+      ...branchEntries,
+      { type: "custom", customType: "pi-codex-selection", data: { version: 1, sessionId: "fork-own", account: "team", key: quotaKey(team) } },
+    ],
+  });
+  await ownOverride.emit("session_start", { reason: "fork" });
+  assert.equal(ownOverride.runtimeApiKeys.get(model.provider), team.access);
+  assert.equal(state.counts()?.get(quotaKey(team)), 1);
+  await ownOverride.emit("session_shutdown");
+
+  // PI_ACCOUNT still takes priority and does not persist to the forked session.
+  process.env.PI_ACCOUNT = "work";
+  t.after(() => { delete process.env.PI_ACCOUNT; });
+  const envFork = open({ sessionId: "fork-env", parentSession: "/tmp/parent.jsonl", initialEntries: branchEntries });
+  await envFork.emit("session_start", { reason: "fork" });
+  assert.equal(envFork.runtimeApiKeys.get(model.provider), work.access);
+  assert.equal(envFork.entries.length, branchEntries.length);
+  await envFork.emit("session_shutdown");
+});
+
+it("keeps the latest session-scoped account across /tree and cancels unauthenticated branch summarization with /codex guidance", async (t) => {
+  const { open, store, state, seed } = fixture(t);
+  const team = makeOAuthCredential("team");
+  await seed();
+  await seed(quotaKey(team));
+  await store.write({ version: 1, accounts: { work, team } });
+
+  const h = open({ sessionId: "tree-1", initialEntries: [{ type: "message" }] });
+  await h.emit("session_start", { reason: "resume" });
+
+  // Unauthenticated /tree without summary is allowed.
+  const noSummary = await h.emit("session_before_tree", {
+    preparation: { userWantsSummary: false, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.equal(noSummary, undefined);
+
+  // Unauthenticated /tree with summary and empty entriesToSummarize is allowed.
+  const emptySummary = await h.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [] },
+    signal: new AbortController().signal,
+  });
+  assert.equal(emptySummary, undefined);
+
+  // Unauthenticated /tree with summary and entries is cancelled with /codex guidance.
+  const blocked = await h.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(blocked, { cancel: true });
+  assert.equal(h.notifications.at(-1)!.message, "Cannot summarize branch: Select a Codex account with /codex.");
+
+  // Non-Codex models are never intercepted.
+  const savedModel = h.ctx.model;
+  h.ctx.model = h.ctx.modelRegistry.getAll()[1]!;
+  const nonCodex = await h.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.equal(nonCodex, undefined);
+  h.ctx.model = savedModel;
+
+  // Selecting an account (as if after jumping to root) allows summary and survives reload via getEntries().
+  await choose(h, "work");
+  const allowed = await h.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.equal(allowed, undefined);
+  await choose(h, "team");
+  await h.emit("session_shutdown");
+
+  const reloaded = open({ sessionId: "tree-1", initialEntries: h.entries });
+  reloaded.ctx.sessionManager.getBranch = () => [];
+  await reloaded.emit("session_start", { reason: "reload" });
+  assert.equal(reloaded.runtimeApiKeys.get(model.provider), team.access);
+  assert.equal(state.counts()?.get(quotaKey(team)), 1);
+  await reloaded.emit("session_shutdown");
+
+  // Auth failure (fail-closed) on /tree summary cancels with /codex guidance (both selection error and runtime auth error).
+  const failed = open({ sessionId: "tree-2", selection: ["missing", team], initialEntries: [{ type: "message" }] });
+  await failed.emit("session_start", { reason: "resume" });
+  const failBlocked = await failed.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(failBlocked, { cancel: true });
+  assert.match(failed.notifications.at(-1)!.message, /Cannot summarize branch:.*\/codex/);
+  await failed.emit("session_shutdown");
+
+  const authFailed = open(
+    { sessionId: "tree-3", selection: ["work", work], initialEntries: [{ type: "message" }] },
+    createMockCodexAdapter({ toAuth: async () => { throw new Error("boom"); } }),
+  );
+  await authFailed.emit("session_start", { reason: "resume" });
+  const authBlocked = await authFailed.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(authBlocked, { cancel: true });
+  assert.match(authFailed.notifications.at(-1)!.message, /Cannot summarize branch:.*failed closed.*\/codex/);
+  await authFailed.emit("session_shutdown");
+
+  // PI_ACCOUNT runtime auth failure must not print the account name or secrets.
+  process.env.PI_ACCOUNT = "work";
+  t.after(() => { delete process.env.PI_ACCOUNT; });
+  const envFailed = open(
+    { sessionId: "tree-4", initialEntries: [{ type: "message" }] },
+    createMockCodexAdapter({ toAuth: async () => { throw new Error("secret"); } }),
+  );
+  await envFailed.emit("session_start", { reason: "resume" });
+  const envBlocked = await envFailed.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(envBlocked, { cancel: true });
+  assert.match(envFailed.notifications.at(-1)!.message, /PI_ACCOUNT failed closed/);
+  await envFailed.emit("session_shutdown");
+  delete process.env.PI_ACCOUNT;
+
+  // Invalid PI_ACCOUNT (environmentError) cancels branch summarization without calling toAuth.
+  let envErrorAuthCalls = 0;
+  process.env.PI_ACCOUNT = "bad account";
+  t.after(() => { delete process.env.PI_ACCOUNT; });
+  const envInvalid = open(
+    { sessionId: "tree-env-invalid", initialEntries: [{ type: "message" }] },
+    createMockCodexAdapter({ toAuth: async (cred) => { envErrorAuthCalls += 1; return { apiKey: cred.access }; } }),
+  );
+  await envInvalid.emit("session_start", { reason: "resume" });
+  const envInvalidBlocked = await envInvalid.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(envInvalidBlocked, { cancel: true });
+  assert.match(envInvalid.notifications.at(-1)!.message, /Cannot summarize branch: PI_ACCOUNT must name a saved account/);
+  assert.equal(envErrorAuthCalls, 0);
+  await envInvalid.emit("session_shutdown");
+  delete process.env.PI_ACCOUNT;
+
+  // Busy seat selection error (owner.error) cancels branch summarization without triggering toAuth.
+  let busyAuthCalls = 0;
+  assert.ok(state.set(key, true));
+  const busy = open(
+    { sessionId: "tree-busy", selection: ["work", work], initialEntries: [{ type: "message" }] },
+    createMockCodexAdapter({ toAuth: async (cred) => { busyAuthCalls += 1; return { apiKey: cred.access }; } }),
+  );
+  await busy.emit("session_start", { reason: "resume" });
+  const busyBlocked = await busy.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(busyBlocked, { cancel: true });
+  assert.match(busy.notifications.at(-1)!.message, /Cannot summarize branch:.*\/codex/);
+  assert.equal(busyAuthCalls, 0);
+  await busy.emit("session_shutdown");
+  state.set();
+
+  // TUI startup race: summary requested while syncStartup is still painting cache joins startupCodex instead of falsely cancelling.
+  let releaseStatusRead!: () => void;
+  let statusReadStarted!: () => void;
+  const started = new Promise<void>((resolve) => { statusReadStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { releaseStatusRead = resolve; });
+  const raceCache = new UsageCacheStore(new InMemoryAccountStorageBackend());
+  const raceStore = new AccountStore(new InMemoryAccountStorageBackend());
+  await raceStore.write({ version: 1, accounts: { work } });
+  const origReadForStatus = raceCache.readForStatus.bind(raceCache);
+  t.mock.method(raceCache, "readForStatus", async (signal: AbortSignal) => {
+    statusReadStarted();
+    await gate;
+    return origReadForStatus(signal);
+  });
+  const raceDir = makeTempDir();
+  t.after(raceDir.cleanup);
+  const tui = createMockPiHarness({ initialModel: model, mode: "tui", sessionId: "tree-race", selection: ["work", work], initialEntries: [{ type: "message" }] });
+  piCodexExtension(tui.pi as any, {
+    store: raceStore, agentDir: raceDir.dir, provider: createMockCodexAdapter(),
+    bindRetryDelaysMs: [], cacheStore: raceCache,
+  });
+  await tui.emit("session_start", { reason: "resume" });
+  await started;
+  const raceResult = await tui.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: new AbortController().signal,
+  });
+  releaseStatusRead();
+  assert.equal(raceResult, undefined);
+  assert.equal(tui.runtimeApiKeys.get(model.provider), work.access);
+  await tui.emit("session_shutdown");
+
+  // Aborting event.signal while pending startupCodex is in flight returns promptly without cancelling the shared startup sync.
+  const pendingAbort = new AbortController();
+  let releaseAuth!: () => void;
+  let authStarted!: () => void;
+  const pendingAuthStarted = new Promise<void>((resolve) => { authStarted = resolve; });
+  const authGate = new Promise<void>((resolve) => { releaseAuth = resolve; });
+  const pendingStore = new AccountStore(new InMemoryAccountStorageBackend());
+  await pendingStore.write({ version: 1, accounts: { work } });
+  const pendingDir = makeTempDir();
+  t.after(pendingDir.cleanup);
+  const pendingTree = createMockPiHarness({ initialModel: model, mode: "tui", sessionId: "tree-pending-abort", selection: ["work", work], initialEntries: [{ type: "message" }] });
+  piCodexExtension(pendingTree.pi as any, {
+    store: pendingStore, agentDir: pendingDir.dir,
+    provider: createMockCodexAdapter({ toAuth: async (cred) => { authStarted(); await authGate; return { apiKey: cred.access }; } }),
+    bindRetryDelaysMs: [], cacheStore: new UsageCacheStore(new InMemoryAccountStorageBackend()),
+  });
+  await pendingTree.emit("session_start", { reason: "resume" });
+  await pendingAuthStarted;
+  const pendingTreePromise = pendingTree.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: pendingAbort.signal,
+  });
+  pendingAbort.abort();
+  assert.equal(await pendingTreePromise, undefined);
+  assert.equal(pendingTree.notifications.length, 0);
+  releaseAuth();
+  await pendingTree.emit("session_shutdown");
+
+  // Aborting event.signal while owner.ready is pending returns promptly without cancelling or notifying.
+  const abortController = new AbortController();
+  const slowStore = new AccountStore(new InMemoryAccountStorageBackend());
+  await slowStore.write({ version: 1, accounts: { work } });
+  let releaseRead!: () => void;
+  let readStarted!: () => void;
+  const storeStarted = new Promise<void>((resolve) => { readStarted = resolve; });
+  const storeGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+  const realReadAsync = slowStore.readAsync.bind(slowStore);
+  t.mock.method(slowStore, "readAsync", async (signal?: AbortSignal) => {
+    readStarted();
+    await storeGate;
+    return realReadAsync(signal);
+  });
+  const slowDir = makeTempDir();
+  t.after(slowDir.cleanup);
+  const abortedTree = createMockPiHarness({ initialModel: model, mode: "tui", sessionId: "tree-abort", selection: ["work", work], initialEntries: [{ type: "message" }] });
+  piCodexExtension(abortedTree.pi as any, {
+    store: slowStore, agentDir: slowDir.dir, provider: createMockCodexAdapter(),
+    bindRetryDelaysMs: [], cacheStore: new UsageCacheStore(new InMemoryAccountStorageBackend()),
+  });
+  await abortedTree.emit("session_start", { reason: "resume" });
+  await storeStarted;
+  const beforeTreePromise = abortedTree.emit("session_before_tree", {
+    preparation: { userWantsSummary: true, entriesToSummarize: [{ type: "message" }] },
+    signal: abortController.signal,
+  });
+  abortController.abort();
+  assert.equal(await beforeTreePromise, undefined);
+  assert.equal(abortedTree.notifications.length, 0);
+  releaseRead();
+  await abortedTree.emit("session_shutdown");
+});

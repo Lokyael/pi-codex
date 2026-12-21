@@ -125,6 +125,7 @@ export function createMockPiHarness(options: {
   mode?: "tui" | "rpc" | "print" | "json";
   cwd?: string;
   sessionId?: string;
+  parentSession?: string;
   selection?: [name: string, credential: OAuthCredential];
   settings?: { defaultProvider?: string; defaultModel?: string; defaultThinkingLevel?: string };
   initialEntries?: Array<{ type: string; customType?: string; data?: unknown }>;
@@ -150,6 +151,14 @@ export function createMockPiHarness(options: {
 
   const sessionManager = {
     getSessionId: () => options.sessionId ?? "session-1",
+    getHeader: () => ({
+      type: "session",
+      version: 3,
+      id: options.sessionId ?? "session-1",
+      timestamp: "",
+      cwd: options.cwd ?? "/tmp",
+      ...(options.parentSession !== undefined ? { parentSession: options.parentSession } : {}),
+    }),
     getEntries: () => [...entries],
     getBranch: () => [...entries],
     appendCustomEntry: (customType: string, data?: unknown) => {
@@ -215,9 +224,15 @@ export function createMockPiHarness(options: {
 
   const emit = async (eventName: string, event: any = eventName === "session_start" ? { reason: "startup" } : {}, customCtx: any = ctx) => {
     const handlers = listeners.get(eventName) ?? [];
+    let result: unknown;
     for (const handler of handlers) {
-      await handler(event, customCtx);
+      const handlerResult = await handler(event, customCtx);
+      if (handlerResult !== undefined) {
+        result = handlerResult;
+        if (eventName.startsWith("session_before_") && (result as { cancel?: boolean })?.cancel) return result;
+      }
     }
+    return result;
   };
 
   const pi = {

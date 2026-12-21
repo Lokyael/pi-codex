@@ -6,7 +6,9 @@ Node.js ≥22.19，Pi 1.10+（1.x），入口 `src/index.ts`。独立 Pi 目录�
 
 ## 会话
 
-- `PI_ACCOUNT` 优先，不写会话。否则按会话 ID、账户名和身份摘要恢复，`null` 表示未绑定。仅无历史、无选择的 `startup` / `new` 可首次分配。
+- `PI_ACCOUNT` 优先，不写会话。否则按会话 ID、账户名和身份摘要恢复，`null` 表示未绑定。仅无历史（含 `usage`）、存在会话头且无 `header.parentSession`、无选择（含异 `sessionId`/损坏/数组 `pi-codex-selection`）、无 `PI_ACCOUNT` 的 `startup` / `new` 可首次分配（`newSession({ parentSession })` 也不自动分配）。
+- `fork`、`clone`、`resume`、`reload` 不继承异会话的 `pi-codex-selection`，也不自动分配（避免 Pi `createBranchedSession` 仅复制目标分支导致切号后分叉静默回退旧账户）；无自身选择时 fail-closed 提示 `/codex`。
+- `session_before_tree` 仅在 Codex 模型且请求分支摘要（`userWantsSummary` 且 `entriesToSummarize` 非空）时检查当前会话是否已激活且凭据已核验（必要时等待或汇合启动同步，不在未绑定或选择错误态触发认证）；未绑定或 fail-closed 时提示 `/codex`（`PI_ACCOUNT` 格式无效时提示取消环境变量并重启 Pi）并取消，不拦截无摘要的普通 `/tree` 导航。此钩子仅做未绑定/错误态早退提示，不等同于已激活会话的 `turn_start` 全量复核。
 - 按 JWT 身份去重，要求 5h、7d 和当前模型适用的窗口均有效且有余量，无共享退避。依次比较 5h、7d 余量、是否全部实测、最近实测时间，最后按名称升序。刷新 TTL 不影响排序。
 - 占用锁内预占首个空闲身份，写会话后激活。失败释放，重试重新占用。手动共享仅对本次打开有效。
 - 分配与绑定共用目标模型：当前模型 → 分支记录 → Pi 设置。`unknown/unknown` 视为未选。目录重试间隔 0.5/1/2/4 秒。初始化外调用 `setModel`，避免 `model_select` 重入。仅过滤可识别的 GPT <6.2。

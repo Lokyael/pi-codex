@@ -28,6 +28,7 @@ import {
   ACCOUNT_SELECTION_ENTRY_TYPE,
   createAccountSelectionEntryData,
   hasConversationHistory,
+  hasForeignAccountSelection,
   reserveInitialAccount,
   restoreAccountSelection,
 } from "./sessions/binding.ts";
@@ -85,6 +86,14 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
 
   const initializeOwner = async (owner: SessionSelectionOwner, allowInitial: boolean): Promise<void> => {
     if (hasEnvironmentSelection(owner)) return;
+    const canAutoBind = (list: ReturnType<typeof owner.sessionManager.getEntries>): boolean => {
+      const header = owner.sessionManager.getHeader();
+      return header !== null &&
+        header.parentSession === undefined &&
+        !hasConversationHistory(list) &&
+        !hasForeignAccountSelection(list, owner.sessionId) &&
+        restoreAccountSelection(list, owner.sessionId).status === "missing";
+    };
     try {
       const entries = owner.sessionManager.getEntries();
       const saved = restoreAccountSelection(entries, owner.sessionId);
@@ -95,7 +104,7 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       if (saved.status === "loaded") {
         if (saved.account === null) return;
         const { accounts } = await store.readAsync(owner.signal);
-        if (!isOwnerCurrent(owner)) return;
+        if (!isOwnerCurrent(owner) || owner.sessionManager.getSessionId() !== owner.sessionId) return;
         const login = getOwnCredential(accounts, saved.account);
         if (!login || saved.key !== quotaKey(login)) {
           owner.error = "Saved login changed or unavailable. Select it again with /codex.";
@@ -105,14 +114,14 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
         owner.expectedKey = saved.key;
         owner.selectedAccount = saved.account;
       } else {
-        if (!allowInitial || hasConversationHistory(entries)) return;
+        if (!allowInitial || !canAutoBind(entries)) return;
         const cache = await cacheStore.readAsync(owner.signal).catch(() => undefined);
         if (!cache || !isOwnerCurrent(owner)) return;
         const { accounts } = await store.readAsync(owner.signal);
         if (!isOwnerCurrent(owner) || owner.sessionManager.getSessionId() !== owner.sessionId) return;
-        // History or an explicit selection may have arrived while waiting for the local stores.
+        // History, parent metadata, or an explicit selection may have arrived while waiting for the local stores.
         const current = owner.sessionManager.getEntries();
-        if (hasConversationHistory(current) || restoreAccountSelection(current, owner.sessionId).status !== "missing") return;
+        if (!canAutoBind(current)) return;
         const choice = reserveInitialAccount(accounts, cache, owner.occupancy, startupModel(pi, owner.context), now());
         if (!choice) return;
         pi.appendEntry(ACCOUNT_SELECTION_ENTRY_TYPE, createAccountSelectionEntryData(owner.sessionId, choice.account, choice.key));
@@ -169,14 +178,18 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
     return owner;
   };
 
-  const ensureSessionOwner = async (ctx: ExtensionContext): Promise<SessionSelectionOwner | undefined> => {
+  const ensureSessionOwner = async (
+    ctx: ExtensionContext,
+    signal?: AbortSignal,
+  ): Promise<SessionSelectionOwner | undefined> => {
     const manager = ctx.sessionManager;
     if (stoppedSessions.has(manager)) return;
     let owner = sessionOwners.get(manager);
     if (!owner || owner.sessionId !== manager.getSessionId()) {
       owner = startSessionOwner(ctx);
     }
-    await waitForActivation(owner.ready, owner.signal);
+    const waitSignal = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal;
+    await waitForActivation(owner.ready, waitSignal);
     return owner;
   };
 
@@ -499,6 +512,48 @@ export default function piCodexExtension(pi: ExtensionAPI, dependencies: CodexEx
       return waitForActivation(syncStartup(ctx, owner), owner.signal);
     }
     void syncStartup(ctx, owner);
+  });
+
+  pi.on("session_before_tree", async (event, ctx) => {
+    if (!event.preparation.userWantsSummary || !event.preparation.entriesToSummarize.length) return;
+    if (ctx.model?.provider !== CODEX_PROVIDER_ID || event.signal.aborted) return;
+    const owner = await ensureSessionOwner(ctx, event.signal);
+    if (!owner || !isOwnerCurrent(owner) || event.signal.aborted) return;
+    let selectionError =
+      owner.environmentError ?? (owner.environmentAccount === undefined ? owner.error : undefined);
+    let active = activeAccountName(owner);
+    const pending =
+      owner.pendingSyncTask ??
+      owner.startupTask ??
+      (!selectionError && active && !owner.startupCompleted ? startupCodex(ctx, owner) : undefined);
+    if (pending) {
+      await waitForActivation(pending, event.signal);
+      if (!isOwnerCurrent(owner) || event.signal.aborted || ctx.model?.provider !== CODEX_PROVIDER_ID) return;
+      selectionError =
+        owner.environmentError ?? (owner.environmentAccount === undefined ? owner.error : undefined);
+      active = activeAccountName(owner);
+    }
+    const verified = owner.coordinator.getActiveVerifiedCredential(ctx);
+    if (
+      !selectionError &&
+      active &&
+      owner.result?.status === "active" &&
+      verified?.accountName === active &&
+      verified.key === owner.usageKey
+    ) {
+      return;
+    }
+    const message = selectionError
+      ? `Cannot summarize branch: ${selectionError}`
+      : !active
+        ? `Cannot summarize branch: ${UNBOUND}`
+        : owner.result?.status === "error"
+          ? hasEnvironmentSelection(owner)
+            ? "Cannot summarize branch: Codex account selected by PI_ACCOUNT failed closed. Check /codex."
+            : `Cannot summarize branch: Codex account "${owner.result.accountName}" failed closed. Check /codex.`
+          : "Cannot summarize branch: Codex account is not active yet. Check /codex.";
+    ctx.ui.notify(message, "warning");
+    return { cancel: true };
   });
 
   pi.on("model_select", async (event, ctx) => {
